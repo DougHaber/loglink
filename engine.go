@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"container/list"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -46,6 +44,7 @@ type host struct {
 	ip netip.Addr
 }
 type stream struct {
+	body httpBody
 	data []byte
 	last time.Time
 }
@@ -260,7 +259,12 @@ func (p *engine) consume(w watchEvent, e event) {
 		s.data = append(s.data, data...)
 		for len(s.data) > 0 {
 			n := 0
-			if dns {
+			if s.body.active() {
+				n = s.body.consume(s.data)
+				if n == 0 {
+					break
+				}
+			} else if dns {
 				if len(s.data) < 2 {
 					break
 				}
@@ -282,7 +286,7 @@ func (p *engine) consume(w watchEvent, e event) {
 					p.show(e, 3, visible)
 				}
 			} else {
-				n = httpRequest(s.data, func(req *http.Request) {
+				n = httpRequest(s.data, &s.body, func(req *http.Request) {
 					e.Event = "HTTP"
 					e.Detail = req.Method + " " + req.Host + req.RequestURI
 					p.observe(k, e, "HTTP", req.Host)
@@ -293,12 +297,18 @@ func (p *engine) consume(w watchEvent, e event) {
 				}
 			}
 			if n < 0 {
+				s.body = httpBody{}
 				s.data = nil
 				break
 			}
 			s.data = s.data[n:]
 		}
-		if len(s.data) == 0 || len(s.data) > 65536 || w.Size > w.Captured {
+		missing := int64(w.Size) - int64(w.Captured)
+		if missing > 0 && len(s.data) == 0 && missing <= s.body.remaining {
+			s.body.remaining -= missing
+			missing = 0
+		}
+		if (len(s.data) == 0 && !s.body.active()) || len(s.data) > 65536 || missing > 0 {
 			delete(p.streams, k)
 		} else {
 			room(p.streams, k, 1024)
@@ -436,35 +446,6 @@ func hello(b []byte) (string, int, bool) {
 	_ = c.Handshake()
 	return detail, end, recognized
 }
-func httpRequest(b []byte, emit func(*http.Request)) int {
-	i := bytes.IndexByte(b, ' ')
-	if i < 0 {
-		i = len(b)
-	}
-	if i > 32 {
-		return -1
-	}
-	for _, v := range b[:i] {
-		if v < 'A' || v > 'Z' {
-			return -1
-		}
-	}
-	if !bytes.Contains(b, []byte("\r\n\r\n")) {
-		return 0
-	}
-	r := bytes.NewReader(b)
-	br := bufio.NewReader(r)
-	req, err := http.ReadRequest(br)
-	if err != nil {
-		return -1
-	}
-	if _, err = io.Copy(io.Discard, req.Body); err != nil {
-		return 0
-	}
-	emit(req)
-	return len(b) - r.Len() - br.Buffered()
-}
-
 func (p *engine) hint(ns uint32, peer netip.Addr, now time.Time) string {
 	var hints []string
 	for name, t := range p.hosts[host{ns, peer}] {
