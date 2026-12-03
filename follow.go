@@ -104,7 +104,7 @@ func launchCommand(ctx context.Context, argv []string, register func(uint32) err
 }
 
 // Identify the launching thread in its own PID namespace. The fork hook seeds
-// the child using its kernel task ID even if the namespace uses different PIDs.
+// the child using its kernel task pointer even if the namespace uses different PIDs.
 func launchFollowed(ctx context.Context, argv []string, obj *watchObjects) (<-chan error, error) {
 	var stat syscall.Stat_t
 	if err := syscall.Stat("/proc/self/ns/pid", &stat); err != nil {
@@ -134,7 +134,7 @@ func launchFollowed(ctx context.Context, argv []string, obj *watchObjects) (<-ch
 }
 
 func taskMapEmpty(tasks *ebpf.Map) (bool, error) {
-	var first uint32
+	var first uint64
 	err := tasks.NextKey(nil, &first)
 	if errors.Is(err, ebpf.ErrKeyNotExist) {
 		return true, nil

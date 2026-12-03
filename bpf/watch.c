@@ -45,11 +45,11 @@ struct {
 } pending SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 1 << 24); } events SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key,__u32); __type(value,__u64); } drops SEC(".maps");
-// Task IDs are inherited at fork time, including thread creation.
+// A task pointer stays stable when a non-leader exec changes its numeric TID.
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 131072);
-    __type(key, __u32);
+    __type(key, __u64);
     __type(value, __u8);
 } followed SEC(".maps");
 
@@ -68,7 +68,7 @@ struct mm_struct { unsigned long arg_start, arg_end; } CORE;
 struct task_struct { struct mm_struct *mm; __u64 start_boottime; int pid; struct task_struct *group_leader; char comm[16]; } CORE;
 SEC("raw_tracepoint/sched_process_fork")
 int follow_fork(struct bpf_raw_tracepoint_args *args) {
-    __u32 parent = bpf_get_current_pid_tgid();
+    __u64 parent = bpf_get_current_task();
     if (!bpf_map_lookup_elem(&followed, &parent)) {
         __u32 zero = 0;
         struct launcher_id *id = bpf_map_lookup_elem(&launcher, &zero);
@@ -77,16 +77,15 @@ int follow_fork(struct bpf_raw_tracepoint_args *args) {
             || local.pid != id->tid) return 0;
     }
     {
-        struct task_struct *child = (void *)args->args[1];
-        __u32 id = BPF_CORE_READ(child, pid);
+        __u64 child = args->args[1];
         __u8 yes = 1;
-        bpf_map_update_elem(&followed, &id, &yes, BPF_ANY);
+        bpf_map_update_elem(&followed, &child, &yes, BPF_ANY);
     }
     return 0;
 }
 SEC("raw_tracepoint/sched_process_exit")
 int follow_exit(void *ctx) {
-    __u32 id = bpf_get_current_pid_tgid();
+    __u64 id = bpf_get_current_task();
     bpf_map_delete_elem(&followed, &id);
     return 0;
 }
@@ -115,8 +114,8 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
 static __always_inline int emit(struct state *s, int kind, long result) {
     struct sock *sk = s->sk;
     if (!sk || (unsigned long)sk >= (unsigned long)-4095 || (kind >= 3 && result < 0)) return 0;
-    __u32 tid = bpf_get_current_pid_tgid();
-    if (follow_only && !bpf_map_lookup_elem(&followed, &tid)) return 0;
+    __u64 task_key = bpf_get_current_task();
+    if (follow_only && !bpf_map_lookup_elem(&followed, &task_key)) return 0;
     struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
     if (!e) {
         __u32 zero = 0;

@@ -2,14 +2,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
+	"net/netip"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 )
 
@@ -83,5 +92,101 @@ func TestTruncatedUDPReceive(t *testing.T) {
 			t.Fatalf("size %d captured %d prefix %x", w.Size, w.Captured, w.Data[:8])
 		}
 		break
+	}
+}
+
+// Python's worker thread execs a new image without forking first.
+func TestFollowWorkerExec(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal("worker exec fixture requires python3")
+	}
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.LocalAddr().(*net.UDPAddr).Port
+	sender := fmt.Sprintf("import socket, sys; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', %d)); sys.exit(7)", port)
+	path := filepath.Join(t.TempDir(), "events")
+	o, err := parse([]string{"-u", "-o", "json", "-O", path, "--", python, "-c",
+		"import os, sys, threading; t = threading.Thread(target=os.execv, args=(sys.executable, [sys.executable, '-c', sys.argv[1]])); t.start(); t.join()", sender})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err = run(ctx, o)
+	if ctx.Err() != nil || commandExit(err) != 7 {
+		t.Fatalf("follow returned %v (context %v)", err, ctx.Err())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row event
+	if err := json.Unmarshal(data, &row); err != nil || row.Event != "UDP" || int(row.DestinationPort) != port {
+		t.Fatalf("expected post-exec UDP traffic to port %d, got %q (%v)", port, data, err)
+	}
+}
+
+type queuedReader struct {
+	timeout bool
+	records []ringbuf.Record
+	flushed bool
+}
+
+func (*queuedReader) SetDeadline(time.Time) {}
+func (r *queuedReader) Flush() error        { r.flushed = true; return nil }
+func (r *queuedReader) Read() (ringbuf.Record, error) {
+	if !r.flushed {
+		return ringbuf.Record{}, errors.New("reader was not flushed")
+	}
+	if r.timeout {
+		r.timeout = false
+		return ringbuf.Record{}, os.ErrDeadlineExceeded
+	}
+	if len(r.records) == 0 {
+		return ringbuf.Record{}, ringbuf.ErrFlushed
+	}
+	rec := r.records[0]
+	r.records = r.records[1:]
+	return rec, nil
+}
+
+func TestDrainCapturePairsQueuedDNSReply(t *testing.T) {
+	o, err := parse([]string{"-d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []event
+	p := newEngine(o, func(e event) { rows = append(rows, e) })
+	e := event{Time: time.Now(), Source: netip.MustParseAddr("10.0.0.2"), Destination: netip.MustParseAddr("10.0.0.1"), SourcePort: 12345, DestinationPort: 53}
+	m := dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("example.org."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	query, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.consume(capturedPayload(udpSend, query), e)
+	m.Response = true
+	m.RCode = dnsmessage.RCodeNameError
+	reply, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &queuedReader{timeout: true, records: []ringbuf.Record{{RawSample: reply}}}
+	err = drainCapture(r, func(rec ringbuf.Record) error {
+		p.consume(capturedPayload(udpReceive, rec.RawSample), e)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.finishCapture()
+	if len(rows) != 1 || !strings.Contains(rows[0].Detail, m.RCode.String()) {
+		t.Fatalf("expected a single matched DNS reply, got %+v", rows)
 	}
 }

@@ -58,6 +58,17 @@ func run(ctx context.Context, o options) (runErr error) {
 		return err
 	}
 	defer reader.Close()
+	// Detach every producer before flushing so ongoing traffic cannot prolong shutdown.
+	var producers []link.Link
+	stopProducers := func() error {
+		var err error
+		for _, producer := range producers {
+			err = errors.Join(err, producer.Close())
+		}
+		producers = nil
+		return err
+	}
+	defer stopProducers()
 	for _, p := range []struct {
 		name        string
 		entry, exit *ebpf.Program
@@ -71,7 +82,7 @@ func run(ctx context.Context, o options) (runErr error) {
 		if err != nil {
 			return fmt.Errorf("attach %s return: %w", p.name, err)
 		}
-		defer l.Close()
+		producers = append(producers, l)
 		if p.entry != nil {
 			l, err := link.Kprobe(p.name, p.entry, nil)
 			if err != nil {
@@ -114,7 +125,7 @@ func run(ctx context.Context, o options) (runErr error) {
 	})
 	var done <-chan error
 	var childErr error
-	var draining bool
+
 	if len(o.argv) > 0 {
 		for name, prog := range map[string]*ebpf.Program{"sched_process_fork": obj.FollowFork, "sched_process_exit": obj.FollowExit} {
 			l, err := link.AttachRawTracepoint(link.RawTracepointOptions{Name: name, Program: prog})
@@ -131,71 +142,13 @@ func run(ctx context.Context, o options) (runErr error) {
 		}
 	}
 	names := map[uint32]string{}
-	next := time.Now()
-	var lost uint64
-	for ctx.Err() == nil {
-		if !time.Now().Before(next) {
-			if len(o.argv) > 0 && !draining {
-				select {
-				case childErr = <-done:
-					done = nil
-				default:
-				}
-				if done == nil {
-					empty, err := taskMapEmpty(obj.Followed)
-					if err != nil {
-						return err
-					}
-					if empty {
-						draining = true
-						if err := reader.Flush(); err != nil {
-							return err
-						}
-					}
-				}
-			}
-			var count uint64
-			if err := obj.Drops.Lookup(uint32(0), &count); err != nil {
-				return err
-			}
-			if count != lost {
-				fmt.Fprintf(os.Stderr, "lost %d capture events\n", count-lost)
-				lost = count
-				clear(engine.streams)
-			}
-			next = time.Now().Add(250 * time.Millisecond)
-		}
-		if display.err != nil {
-			return display.err
-		}
-		deadline := next
-		if el := engine.queue.Front(); el != nil {
-			if due := el.Value.(connection).deadline; due.Before(deadline) {
-				deadline = due
-			}
-		}
-		reader.SetDeadline(deadline)
-		record, err := reader.Read()
-		if draining && errors.Is(err, ringbuf.ErrFlushed) {
-			break
-		}
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			// The reader can deliver a previous timeout after draining records.
-			// Advance only once the current deadline has passed and the ring is empty.
-			if !time.Now().Before(deadline) && reader.AvailableBytes() == 0 {
-				engine.advance(deadline)
-			}
-			continue
-		}
-		if err != nil {
-			return err
-		}
+	consume := func(record ringbuf.Record) error {
 		var w watchEvent
-		if err = binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &w); err != nil {
+		if err := binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &w); err != nil {
 			return err
 		}
 		if w.Captured > uint32(len(w.Data)) || w.Kind < tcpConnect || w.Kind > tcpReceive {
-			continue
+			return nil
 		}
 		name, ok := names[w.Uid]
 		if !ok {
@@ -218,6 +171,79 @@ func run(ctx context.Context, o options) (runErr error) {
 			e.setCommand(capturedCommand(&w))
 		}
 		engine.consume(w, e)
+		return display.err
+	}
+	next := time.Now()
+	var lost uint64
+	reportDrops := func() error {
+		var count uint64
+		if err := obj.Drops.Lookup(uint32(0), &count); err != nil {
+			return err
+		}
+		if count != lost {
+			fmt.Fprintf(os.Stderr, "lost %d capture events\n", count-lost)
+			lost = count
+			clear(engine.streams)
+		}
+		return nil
+	}
+	for ctx.Err() == nil {
+		if !time.Now().Before(next) {
+			if len(o.argv) > 0 {
+				select {
+				case childErr = <-done:
+					done = nil
+				default:
+				}
+				if done == nil {
+					empty, err := taskMapEmpty(obj.Followed)
+					if err != nil {
+						return err
+					}
+					if empty {
+						break
+					}
+				}
+			}
+			if err := reportDrops(); err != nil {
+				return err
+			}
+			next = time.Now().Add(250 * time.Millisecond)
+		}
+		if display.err != nil {
+			return display.err
+		}
+		deadline := next
+		if el := engine.queue.Front(); el != nil {
+			if due := el.Value.(connection).deadline; due.Before(deadline) {
+				deadline = due
+			}
+		}
+		reader.SetDeadline(deadline)
+		record, err := reader.Read()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			// The reader can deliver a previous timeout after draining records.
+			// Advance only once the current deadline has passed and the ring is empty.
+			if !time.Now().Before(deadline) && reader.AvailableBytes() == 0 {
+				engine.advance(deadline)
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := consume(record); err != nil {
+			return err
+		}
+	}
+	if err := stopProducers(); err != nil {
+		return err
+	}
+	if err := reportDrops(); err != nil {
+		return err
+	}
+	if err := drainCapture(reader, consume); err != nil {
+		return err
 	}
 	engine.finishCapture()
 	if display.err != nil {
@@ -227,4 +253,30 @@ func run(ctx context.Context, o options) (runErr error) {
 		childErr = <-done
 	}
 	return childErr
+}
+
+func drainCapture(reader interface {
+	SetDeadline(time.Time)
+	Flush() error
+	Read() (ringbuf.Record, error)
+}, consume func(ringbuf.Record) error) error {
+	reader.SetDeadline(time.Time{})
+	if err := reader.Flush(); err != nil {
+		return err
+	}
+	for {
+		record, err := reader.Read()
+		switch {
+		case errors.Is(err, ringbuf.ErrFlushed):
+			return nil
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			// The reader may still have a timeout pending from the capture loop.
+			continue
+		case err != nil:
+			return err
+		}
+		if err := consume(record); err != nil {
+			return err
+		}
+	}
 }
