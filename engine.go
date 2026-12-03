@@ -17,6 +17,16 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+// Wire values emitted by bpf/watch.c.
+const (
+	tcpConnect uint16 = 1
+	tcpAccept  uint16 = 2
+	udpSend    uint16 = 3
+	udpReceive uint16 = 4
+	tcpSend    uint16 = 5
+	tcpReceive uint16 = 6
+)
+
 type flow struct {
 	socket uint64
 	ns     uint32
@@ -177,20 +187,23 @@ func (p *engine) consume(w watchEvent, e event) {
 	peer := netip.AddrPortFrom(e.Destination, e.DestinationPort)
 	k := flow{w.Socket, w.Ns, peer, w.Kind}
 	visible := public(peer.Addr())
-	if w.Kind == 2 || w.Kind == 4 || w.Kind == 6 {
+	// The probe always puts the peer in Destination. Preserve it in the flow key
+	// before orienting the displayed endpoints in the direction of traffic.
+	if w.Kind == tcpAccept || w.Kind == udpReceive || w.Kind == tcpReceive {
 		e.Source, e.Destination = e.Destination, e.Source
 		e.SourcePort, e.DestinationPort = e.DestinationPort, e.SourcePort
 	}
-	data := w.Data[:w.Captured]
-	dns := e.SourcePort == 53 || e.DestinationPort == 53
 	switch w.Kind {
-	case 1, 2:
-		for _, kind := range []uint16{5, 6} {
+	case tcpConnect, tcpAccept:
+		for _, kind := range []uint16{tcpSend, tcpReceive} {
 			key := k
 			key.kind = kind
 			delete(p.streams, key)
 		}
-		e.Event = []string{"CONNECT", "ACCEPT"}[w.Kind-1]
+		e.Event = "CONNECT"
+		if w.Kind == tcpAccept {
+			e.Event = "ACCEPT"
+		}
 		e.Detail = p.hint(w.Ns, peer.Addr(), e.Time)
 		if p.o.view == "connections" {
 			if p.o.selected[0] && (!p.o.internet || visible) {
@@ -202,7 +215,9 @@ func (p *engine) consume(w watchEvent, e event) {
 		} else {
 			p.show(e, 0, visible)
 		}
-	case 3, 4:
+	case udpSend, udpReceive:
+		data := w.Data[:w.Captured]
+		dns := e.SourcePort == 53 || e.DestinationPort == 53
 		if dns && p.dns(w, e, data, visible, false) {
 			return
 		}
@@ -250,72 +265,79 @@ func (p *engine) consume(w watchEvent, e event) {
 		h.last = e.Time
 		room(p.udp, k, 65536)
 		p.udp[k] = h
-	case 5, 6:
-		if w.Size == 0 {
-			return
-		}
-		s := p.streams[k]
-		s.last = e.Time
-		s.data = append(s.data, data...)
-		for len(s.data) > 0 {
-			n := 0
-			if s.body.active() {
-				n = s.body.consume(s.data)
-				if n == 0 {
-					break
-				}
-			} else if dns {
-				if len(s.data) < 2 {
-					break
-				}
-				n = 2 + int(binary.BigEndian.Uint16(s.data))
-				if n > len(s.data) {
-					break
-				}
-				p.dns(w, e, s.data[2:n], visible, true)
-			} else if s.data[0] == 22 {
-				detail, used, recognized := hello(s.data)
-				n = used
-				if n == 0 {
-					break
-				}
-				if recognized {
-					e.Event = "TLS"
-					e.Detail = detail
-					p.observe(k, e, "TLS", strings.TrimPrefix(detail, "sni="))
-					p.show(e, 3, visible)
-				}
-			} else {
-				n = httpRequest(s.data, &s.body, func(req *http.Request) {
-					e.Event = "HTTP"
-					e.Detail = req.Method + " " + req.Host + req.RequestURI
-					p.observe(k, e, "HTTP", req.Host)
-					p.show(e, 4, visible)
-				})
-				if n == 0 {
-					break
-				}
-			}
-			if n < 0 {
-				s.body = httpBody{}
-				s.data = nil
-				break
-			}
-			s.data = s.data[n:]
-		}
-		missing := int64(w.Size) - int64(w.Captured)
-		if missing > 0 && len(s.data) == 0 && missing <= s.body.remaining {
-			s.body.remaining -= missing
-			missing = 0
-		}
-		if (len(s.data) == 0 && !s.body.active()) || len(s.data) > 65536 || missing > 0 {
-			delete(p.streams, k)
-		} else {
-			room(p.streams, k, 1024)
-			p.streams[k] = s
-		}
+	case tcpSend, tcpReceive:
+		p.consumeTCPStream(k, &w, e, visible)
 	}
 }
+
+func (p *engine) consumeTCPStream(k flow, w *watchEvent, e event, visible bool) {
+	if w.Size == 0 {
+		return
+	}
+	s := p.streams[k]
+	s.last = e.Time
+	s.data = append(s.data, w.Data[:w.Captured]...)
+	dns := e.SourcePort == 53 || e.DestinationPort == 53
+	for len(s.data) > 0 {
+		n := 0
+		if s.body.active() {
+			n = s.body.consume(s.data)
+			if n == 0 {
+				break
+			}
+		} else if dns {
+			if len(s.data) < 2 {
+				break
+			}
+			n = 2 + int(binary.BigEndian.Uint16(s.data))
+			if n > len(s.data) {
+				break
+			}
+			p.dns(*w, e, s.data[2:n], visible, true)
+		} else if s.data[0] == 22 {
+			detail, used, recognized := hello(s.data)
+			n = used
+			if n == 0 {
+				break
+			}
+			if recognized {
+				e.Event = "TLS"
+				e.Detail = detail
+				p.observe(k, e, "TLS", strings.TrimPrefix(detail, "sni="))
+				p.show(e, 3, visible)
+			}
+		} else {
+			n = httpRequest(s.data, &s.body, func(req *http.Request) {
+				e.Event = "HTTP"
+				e.Detail = req.Method + " " + req.Host + req.RequestURI
+				p.observe(k, e, "HTTP", req.Host)
+				p.show(e, 4, visible)
+			})
+			if n == 0 {
+				break
+			}
+		}
+		if n < 0 {
+			s.body = httpBody{}
+			s.data = nil
+			break
+		}
+		s.data = s.data[n:]
+	}
+	// Uncaptured bytes can be skipped safely only within a body of known length.
+	missing := int64(w.Size) - int64(w.Captured)
+	if missing > 0 && len(s.data) == 0 && missing <= s.body.remaining {
+		s.body.remaining -= missing
+		missing = 0
+	}
+	if (len(s.data) == 0 && !s.body.active()) || len(s.data) > 65536 || missing > 0 {
+		delete(p.streams, k)
+	} else {
+		room(p.streams, k, 1024)
+		p.streams[k] = s
+	}
+}
+
 func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool {
 	var m dnsmessage.Message
 	if m.Unpack(data) != nil || len(m.Questions) == 0 {

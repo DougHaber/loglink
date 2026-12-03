@@ -194,7 +194,7 @@ func run(ctx context.Context, o options) (runErr error) {
 		if err = binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &w); err != nil {
 			return err
 		}
-		if w.Captured > 4096 || w.Kind < 1 || w.Kind > 6 {
+		if w.Captured > uint32(len(w.Data)) || w.Kind < tcpConnect || w.Kind > tcpReceive {
 			continue
 		}
 		name, ok := names[w.Uid]

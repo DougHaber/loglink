@@ -131,6 +131,44 @@ func eventShade(label string) string {
 	}
 	return fmt.Sprintf("\x1b[38;5;%dm%s\x1b[0m", color, label)
 }
+
+func (out *output) writeDelimited(e event, pid, uid string) {
+	if !out.header {
+		columns := strings.Fields("time event pid uid user process source source_port destination destination_port detail command")
+		if out.o.view == "connections" {
+			columns = append(columns, "host")
+			if out.o.app {
+				columns = append(columns, "app")
+			}
+		}
+		out.err = out.csv.Write(columns)
+		out.header = true
+	}
+	if out.err == nil {
+		values := []string{e.Time.Format(time.RFC3339Nano), e.Event, pid, uid, e.User, e.Process, e.Source.String(),
+			strconv.Itoa(int(e.SourcePort)), e.Destination.String(), strconv.Itoa(int(e.DestinationPort)), e.Detail, e.Command}
+		if out.o.view == "connections" {
+			values = append(values, e.Host)
+			if out.o.app {
+				values = append(values, e.App)
+			}
+		}
+		for i, value := range values {
+			values[i] = strings.Map(func(r rune) rune {
+				if r != '\t' && r != '\n' && r != '\r' && unicode.IsControl(r) {
+					return '�'
+				}
+				return r
+			}, value)
+		}
+		out.err = out.csv.Write(values)
+	}
+	out.csv.Flush()
+	if out.err == nil {
+		out.err = out.csv.Error()
+	}
+}
+
 func (out *output) write(e event) {
 	if out.err != nil {
 		return
@@ -142,42 +180,10 @@ func (out *output) write(e event) {
 	pid := strconv.FormatUint(uint64(e.PID), 10)
 	uid := strconv.FormatUint(uint64(e.UID), 10)
 	if out.csv != nil {
-		if !out.header {
-			columns := strings.Fields("time event pid uid user process source source_port destination destination_port detail command")
-			if out.o.view == "connections" {
-				columns = append(columns, "host")
-				if out.o.app {
-					columns = append(columns, "app")
-				}
-			}
-			out.err = out.csv.Write(columns)
-			out.header = true
-		}
-		if out.err == nil {
-			values := []string{e.Time.Format(time.RFC3339Nano), e.Event, pid, uid, e.User, e.Process, e.Source.String(),
-				strconv.Itoa(int(e.SourcePort)), e.Destination.String(), strconv.Itoa(int(e.DestinationPort)), e.Detail, e.Command}
-			if out.o.view == "connections" {
-				values = append(values, e.Host)
-				if out.o.app {
-					values = append(values, e.App)
-				}
-			}
-			for i, value := range values {
-				values[i] = strings.Map(func(r rune) rune {
-					if r != '\t' && r != '\n' && r != '\r' && unicode.IsControl(r) {
-						return '�'
-					}
-					return r
-				}, value)
-			}
-			out.err = out.csv.Write(values)
-		}
-		out.csv.Flush()
-		if out.err == nil {
-			out.err = out.csv.Error()
-		}
+		out.writeDelimited(e, pid, uid)
 		return
 	}
+
 	stamp := e.Time.Local().Format("2006-01-02 15:04:05")
 	if out.o.millis {
 		stamp += e.Time.Format(".000")

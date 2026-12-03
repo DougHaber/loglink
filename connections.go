@@ -21,10 +21,10 @@ type dnsScope struct {
 
 func connectionKey(k flow) flow {
 	switch k.kind {
-	case 1, 2, 5, 6:
-		k.kind = 1
+	case tcpConnect, tcpAccept, tcpSend, tcpReceive:
+		k.kind = tcpConnect
 	default:
-		k.kind = 3
+		k.kind = udpSend
 	}
 	return k
 }
