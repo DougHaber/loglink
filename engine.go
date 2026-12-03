@@ -207,6 +207,13 @@ func (p *engine) consume(w watchEvent, e event) {
 		if dns && p.dns(w, e, data, visible, false) {
 			return
 		}
+		if !p.o.matches(e) {
+			// Keep protocol collection independent of UDP display history.
+			if p.o.selected[5] || (p.o.view == "connections" && p.o.selected[1]) {
+				p.quic(k, e, data, visible)
+			}
+			return
+		}
 		if p.o.view == "connections" {
 			key := connectionKey(k)
 			h := p.udp[key]
