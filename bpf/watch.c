@@ -18,7 +18,7 @@ struct sock { struct sock_common __sk_common; } CORE;
 struct iovec { void *iov_base; unsigned long iov_len; } CORE;
 struct iov_iter {
     unsigned char iter_type;
-    unsigned long iov_offset;
+    unsigned long iov_offset, count;
     void *ubuf;
     const struct iovec *__iov;
 } CORE;
@@ -96,14 +96,16 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
         s.name = BPF_CORE_READ(msg, msg_name);
         unsigned char type = BPF_CORE_READ(msg, msg_iter.iter_type);
         unsigned long off = BPF_CORE_READ(msg, msg_iter.iov_offset);
+        unsigned long count = BPF_CORE_READ(msg, msg_iter.count);
         if (type == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
             s.buf = BPF_CORE_READ(msg, msg_iter.ubuf) + off;
-            s.avail = 4096;
+            s.avail = count;
         } else if (type == bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
             const struct iovec *iov = BPF_CORE_READ(msg, msg_iter.__iov);
             s.buf = BPF_CORE_READ(iov, iov_base) + off;
             unsigned long len = BPF_CORE_READ(iov, iov_len);
             s.avail = len > off ? len - off : 0;
+            if (s.avail > count) s.avail = count;
         }
     }
     __u64 id = bpf_get_current_pid_tgid();
