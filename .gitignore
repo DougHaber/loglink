@@ -1,0 +1,17 @@
+# Emacs temp files:
+*~
+\#*\#
+\.#*
+
+# Misc
+tasks/
+tmp/
+
+/loglink
+
+# Build artifacts, except the embedded probe and checked-in test packets
+*.o
+*.bin
+!/watch_bpfel.o
+!/testdata/rfc9001-initial.bin
+!/testdata/rfc9369-initial.bin

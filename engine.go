@@ -1,0 +1,473 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"container/list"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+type flow struct {
+	socket uint64
+	ns     uint32
+	peer   netip.AddrPort
+	kind   uint16
+}
+type history struct {
+	last       time.Time
+	suppressed int
+}
+type lookup struct {
+	socket         uint64
+	ns             uint32
+	client, server netip.AddrPort
+	id             uint16
+	question       dnsmessage.Question
+	tcp            bool
+}
+type query struct {
+	e      event
+	public bool
+}
+type host struct {
+	ns uint32
+	ip netip.Addr
+}
+type stream struct {
+	data []byte
+	last time.Time
+}
+type engine struct {
+	nextExpiry time.Time
+	queue      list.List
+	waiting    map[flow]*list.Element
+	names      map[dnsScope]map[string]time.Time
+	initials   map[initialKey]*initialState
+	o          options
+	write      func(event)
+	udp        map[flow]history
+	streams    map[flow]stream
+	pending    map[lookup]query
+	hosts      map[host]map[string]time.Time
+}
+
+func newEngine(o options, w func(event)) *engine {
+	return &engine{
+		o:        o,
+		write:    w,
+		waiting:  make(map[flow]*list.Element),
+		names:    make(map[dnsScope]map[string]time.Time),
+		initials: make(map[initialKey]*initialState),
+		udp:      make(map[flow]history),
+		streams:  make(map[flow]stream),
+		pending:  make(map[lookup]query),
+		hosts:    make(map[host]map[string]time.Time),
+	}
+}
+func room[K comparable, V any](m map[K]V, k K, limit int) {
+	if _, ok := m[k]; !ok && len(m) >= limit {
+		for old := range m {
+			delete(m, old)
+			break
+		}
+	}
+}
+
+var reserved = []netip.Prefix{}
+
+func init() {
+	for _, s := range strings.Fields("0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4 2001:db8::/32 100::/64 2001:2::/48") {
+		reserved = append(reserved, netip.MustParsePrefix(s))
+	}
+}
+func public(ip netip.Addr) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, p := range reserved {
+		if p.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+func (p *engine) show(e event, cat int, visible bool) {
+	if p.o.selected[cat] && (!p.o.internet || visible) {
+		p.write(e)
+	}
+}
+func (p *engine) expire(now time.Time) {
+	for k, names := range p.names {
+		for name, expires := range names {
+			if !now.Before(expires) {
+				delete(names, name)
+			}
+		}
+		if len(names) == 0 {
+			delete(p.names, k)
+		}
+	}
+	for k, s := range p.initials {
+		if now.Sub(s.last) > 30*time.Second {
+			delete(p.initials, k)
+		}
+	}
+	p.flushDNS(now)
+	for k, s := range p.streams {
+		if now.Sub(s.last) > 2*time.Minute {
+			delete(p.streams, k)
+		}
+	}
+	for k, names := range p.hosts {
+		for n, t := range names {
+			if !now.Before(t) {
+				delete(names, n)
+			}
+		}
+		if len(names) == 0 {
+			delete(p.hosts, k)
+		}
+	}
+}
+
+// A zero cutoff ends the capture and releases even recent queries.
+func (p *engine) flushDNS(now time.Time) {
+	for k, q := range p.pending {
+		if !now.IsZero() && now.Sub(q.e.Time) < 5*time.Second {
+			continue
+		}
+		if p.o.dns == "summary" {
+			if now.IsZero() {
+				q.e.Detail += " (no reply observed before capture ended)"
+			} else {
+				q.e.Detail += " (unanswered)"
+			}
+			p.show(q.e, 2, q.public)
+		}
+		delete(p.pending, k)
+	}
+}
+
+func (p *engine) finishCapture() {
+	p.flushConnections(time.Time{})
+	p.flushDNS(time.Time{})
+}
+
+// Advance on capture timestamps while reading records, or wall time once the reader is idle.
+func (p *engine) advance(now time.Time) {
+	p.flushConnections(now)
+	if !now.Before(p.nextExpiry) {
+		p.expire(now)
+		p.nextExpiry = now.Add(250 * time.Millisecond)
+	}
+}
+func (p *engine) consume(w watchEvent, e event) {
+	p.advance(e.Time)
+	peer := netip.AddrPortFrom(e.Destination, e.DestinationPort)
+	k := flow{w.Socket, w.Ns, peer, w.Kind}
+	visible := public(peer.Addr())
+	if w.Kind == 2 || w.Kind == 4 || w.Kind == 6 {
+		e.Source, e.Destination = e.Destination, e.Source
+		e.SourcePort, e.DestinationPort = e.DestinationPort, e.SourcePort
+	}
+	data := w.Data[:w.Captured]
+	dns := e.SourcePort == 53 || e.DestinationPort == 53
+	switch w.Kind {
+	case 1, 2:
+		for _, kind := range []uint16{5, 6} {
+			key := k
+			key.kind = kind
+			delete(p.streams, key)
+		}
+		e.Event = []string{"CONNECT", "ACCEPT"}[w.Kind-1]
+		e.Detail = p.hint(w.Ns, peer.Addr(), e.Time)
+		if p.o.view == "connections" {
+			if p.o.selected[0] && (!p.o.internet || visible) {
+				e.Event = "TCP"
+				e.Detail = ""
+				e.Host = p.connectionHost(k, e)
+				p.startConnection(k, e)
+			}
+		} else {
+			p.show(e, 0, visible)
+		}
+	case 3, 4:
+		if dns && p.dns(w, e, data, visible, false) {
+			return
+		}
+		if p.o.view == "connections" {
+			key := connectionKey(k)
+			h := p.udp[key]
+			if p.o.selected[1] && (!p.o.internet || visible) && (h.last.IsZero() || e.Time.Sub(h.last) >= p.o.idle) {
+				e.Event = "UDP"
+				e.Host = p.connectionHost(k, e)
+				p.startConnection(key, e)
+			}
+			h.last = e.Time
+			room(p.udp, key, 65536)
+			p.udp[key] = h
+			if p.o.selected[1] || p.o.selected[5] {
+				p.quic(k, e, data, visible)
+			}
+			return
+		}
+		if p.o.selected[5] {
+			p.quic(k, e, data, visible)
+		}
+		h := p.udp[k]
+		elapsed := e.Time.Sub(h.last)
+		if !h.last.IsZero() && elapsed < p.o.idle {
+			h.suppressed++
+		} else {
+			if !h.last.IsZero() {
+				e.Detail = fmt.Sprintf("last seen %s ago, %d suppressed", elapsed.Round(time.Millisecond), h.suppressed)
+			}
+			if hint := p.hint(w.Ns, peer.Addr(), e.Time); hint != "" {
+				e.Detail = strings.TrimSpace(e.Detail + " " + hint)
+			}
+			e.Event = "UDP"
+			p.show(e, 1, visible)
+			h.suppressed = 0
+		}
+		h.last = e.Time
+		room(p.udp, k, 65536)
+		p.udp[k] = h
+	case 5, 6:
+		if w.Size == 0 {
+			return
+		}
+		s := p.streams[k]
+		s.last = e.Time
+		s.data = append(s.data, data...)
+		for len(s.data) > 0 {
+			n := 0
+			if dns {
+				if len(s.data) < 2 {
+					break
+				}
+				n = 2 + int(binary.BigEndian.Uint16(s.data))
+				if n > len(s.data) {
+					break
+				}
+				p.dns(w, e, s.data[2:n], visible, true)
+			} else if s.data[0] == 22 {
+				detail, used, recognized := hello(s.data)
+				n = used
+				if n == 0 {
+					break
+				}
+				if recognized {
+					e.Event = "TLS"
+					e.Detail = detail
+					p.observe(k, e, "TLS", strings.TrimPrefix(detail, "sni="))
+					p.show(e, 3, visible)
+				}
+			} else {
+				n = httpRequest(s.data, func(req *http.Request) {
+					e.Event = "HTTP"
+					e.Detail = req.Method + " " + req.Host + req.RequestURI
+					p.observe(k, e, "HTTP", req.Host)
+					p.show(e, 4, visible)
+				})
+				if n == 0 {
+					break
+				}
+			}
+			if n < 0 {
+				s.data = nil
+				break
+			}
+			s.data = s.data[n:]
+		}
+		if len(s.data) == 0 || len(s.data) > 65536 || w.Size > w.Captured {
+			delete(p.streams, k)
+		} else {
+			room(p.streams, k, 1024)
+			p.streams[k] = s
+		}
+	}
+}
+func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool {
+	var m dnsmessage.Message
+	if m.Unpack(data) != nil || len(m.Questions) == 0 {
+		return false
+	}
+	q := m.Questions[0]
+	client := netip.AddrPortFrom(e.Source, e.SourcePort)
+	server := netip.AddrPortFrom(e.Destination, e.DestinationPort)
+	if m.Response {
+		client, server = server, client
+	}
+	key := lookup{w.Socket, w.Ns, client, server, m.ID, q, tcp}
+	e.Event = "DNS"
+	name := strings.TrimSuffix(q.Name.String(), ".")
+	e.Detail = strings.TrimPrefix(q.Type.String(), "Type") + " " + name
+	if !m.Response {
+		room(p.pending, key, 16384)
+		p.pending[key] = query{e, visible}
+		if p.o.dns == "split" {
+			e.Event = "DNS_QUERY"
+			p.show(e, 2, visible)
+		}
+		return true
+	}
+	prior, matched := p.pending[key]
+	delete(p.pending, key)
+	answers := []string{}
+	for _, r := range m.Answers {
+		var ip netip.Addr
+		switch v := r.Body.(type) {
+		case *dnsmessage.AResource:
+			ip = netip.AddrFrom4(v.A)
+		case *dnsmessage.AAAAResource:
+			ip = netip.AddrFrom16(v.AAAA).Unmap()
+		case *dnsmessage.CNAMEResource:
+			answers = append(answers, v.CNAME.String())
+			continue
+		default:
+			continue
+		}
+		answers = append(answers, ip.String())
+		if matched && r.Header.TTL > 0 {
+			p.remember(w.Ns, prior.e.PID, ip, name, e.Time.Add(time.Duration(r.Header.TTL)*time.Second))
+			h := host{w.Ns, ip}
+			room(p.hosts, h, 16384)
+			if p.hosts[h] == nil {
+				p.hosts[h] = map[string]time.Time{}
+			}
+			for _, n := range []string{name, strings.TrimSuffix(r.Header.Name.String(), ".")} {
+				room(p.hosts[h], n, 32)
+				p.hosts[h][n] = e.Time.Add(time.Duration(r.Header.TTL) * time.Second)
+			}
+		}
+	}
+	if len(answers) == 0 {
+		answers = append(answers, m.RCode.String())
+	}
+	detail := e.Detail + " → " + strings.Join(answers, ", ")
+	if matched {
+		detail += fmt.Sprintf(" (%s)", e.Time.Sub(prior.e.Time).Round(time.Microsecond))
+		if p.o.dns == "summary" {
+			e = prior.e
+			visible = prior.public
+		}
+	}
+	if p.o.dns == "split" {
+		e.Event = "DNS_REPLY"
+	}
+	e.Detail = detail
+	p.show(e, 2, visible)
+	return true
+}
+
+type helloConn struct {
+	net.Conn
+	*bytes.Reader
+}
+
+func (c helloConn) Read(b []byte) (int, error)  { return c.Reader.Read(b) }
+func (c helloConn) Write(b []byte) (int, error) { return len(b), nil }
+func hello(b []byte) (string, int, bool) {
+	end := 0
+	payload := 0
+	need := 0
+	var header []byte
+	for payload < need || len(header) < 4 {
+		if len(b)-end < 5 {
+			return "", 0, false
+		}
+		if b[end] != 22 || b[end+1] != 3 {
+			return "", -1, false
+		}
+		size := int(binary.BigEndian.Uint16(b[end+3:]))
+		if size > 18432 {
+			return "", -1, false
+		}
+		if len(b)-end < 5+size {
+			return "", 0, false
+		}
+		fragment := b[end+5 : end+5+size]
+		if len(header) < 4 {
+			header = append(header, fragment[:min(4-len(header), size)]...)
+		}
+		end += 5 + size
+		payload += size
+		if len(header) > 0 && header[0] != 1 {
+			return "", -1, false
+		}
+		if len(header) == 4 {
+			need = 4 + int(header[1])<<16 + int(header[2])<<8 + int(header[3])
+			if need > 65536 {
+				return "", -1, false
+			}
+		}
+	}
+	detail := ""
+	recognized := false
+	c := tls.Server(helloConn{Reader: bytes.NewReader(b[:end])}, &tls.Config{GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		recognized = true
+		if h.ServerName != "" {
+			detail = "sni=" + h.ServerName
+			if slices.Contains(h.Extensions, 0xfe0d) {
+				detail = "outer-sni=" + h.ServerName
+			}
+		}
+		return nil, errors.New("parsed")
+	}})
+	_ = c.Handshake()
+	return detail, end, recognized
+}
+func httpRequest(b []byte, emit func(*http.Request)) int {
+	i := bytes.IndexByte(b, ' ')
+	if i < 0 {
+		i = len(b)
+	}
+	if i > 32 {
+		return -1
+	}
+	for _, v := range b[:i] {
+		if v < 'A' || v > 'Z' {
+			return -1
+		}
+	}
+	if !bytes.Contains(b, []byte("\r\n\r\n")) {
+		return 0
+	}
+	r := bytes.NewReader(b)
+	br := bufio.NewReader(r)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return -1
+	}
+	if _, err = io.Copy(io.Discard, req.Body); err != nil {
+		return 0
+	}
+	emit(req)
+	return len(b) - r.Len() - br.Buffered()
+}
+
+func (p *engine) hint(ns uint32, peer netip.Addr, now time.Time) string {
+	var hints []string
+	for name, t := range p.hosts[host{ns, peer}] {
+		if now.Before(t) {
+			hints = append(hints, name)
+		}
+	}
+	slices.Sort(hints)
+	if len(hints) > 0 {
+		return "dns≈" + strings.Join(hints, ",")
+	}
+	return ""
+}

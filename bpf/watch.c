@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Dual BSD/GPL
+#include <linux/bpf.h>
+#include <linux/ptrace.h>
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
+#include <bpf/bpf_endian.h>
+#define CORE __attribute__((preserve_access_index))
+struct net { struct { unsigned int inum; } ns; } CORE;
+struct sock_common {
+    __u16 skc_family, skc_num, skc_dport;
+    __u32 skc_daddr, skc_rcv_saddr;
+    struct in6_addr skc_v6_daddr, skc_v6_rcv_saddr;
+    struct { struct net *net; } skc_net;
+} CORE;
+struct sock { struct sock_common __sk_common; } CORE;
+struct iovec { void *iov_base; unsigned long iov_len; } CORE;
+struct iov_iter {
+    unsigned char iter_type;
+    unsigned long iov_offset;
+    void *ubuf;
+    const struct iovec *__iov;
+} CORE;
+enum iter_type { ITER_UBUF, ITER_IOVEC };
+struct msghdr { void *msg_name; struct iov_iter msg_iter; } CORE;
+struct event {
+    __u64 time, socket, process_start;
+    __u32 argv_size;
+    __u8 argv[512];
+    __u32 pid, uid, ns, size, captured;
+    __u16 local_port, peer_port, family, kind;
+    char comm[16];
+    __u8 local[16], peer[16], data[4096];
+};
+struct state { struct sock *sk; void *name, *buf; unsigned long avail;
+    __u8 local[16], peer[16];
+    __u16 family, local_port, peer_port;
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 32768);
+    __type(key, __u64);
+    __type(value, struct state);
+} pending SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 1 << 24); } events SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key,__u32); __type(value,__u64); } drops SEC(".maps");
+// Task IDs are inherited at fork time, including thread creation.
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 131072);
+    __type(key, __u32);
+    __type(value, __u8);
+} followed SEC(".maps");
+
+struct launcher_id { __u64 dev, ino; __u32 tid, pad; };
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct launcher_id);
+} launcher SEC(".maps");
+
+const volatile __u8 capture_argv = 0;
+const volatile __u8 follow_only = 0;
+
+struct mm_struct { unsigned long arg_start, arg_end; } CORE;
+struct task_struct { struct mm_struct *mm; __u64 start_boottime; int pid; struct task_struct *group_leader; char comm[16]; } CORE;
+SEC("raw_tracepoint/sched_process_fork")
+int follow_fork(struct bpf_raw_tracepoint_args *args) {
+    __u32 parent = bpf_get_current_pid_tgid();
+    if (!bpf_map_lookup_elem(&followed, &parent)) {
+        __u32 zero = 0;
+        struct launcher_id *id = bpf_map_lookup_elem(&launcher, &zero);
+        struct bpf_pidns_info local = {};
+        if (!id || !id->tid || bpf_get_ns_current_pid_tgid(id->dev, id->ino, &local, sizeof(local))
+            || local.pid != id->tid) return 0;
+    }
+    {
+        struct task_struct *child = (void *)args->args[1];
+        __u32 id = BPF_CORE_READ(child, pid);
+        __u8 yes = 1;
+        bpf_map_update_elem(&followed, &id, &yes, BPF_ANY);
+    }
+    return 0;
+}
+SEC("raw_tracepoint/sched_process_exit")
+int follow_exit(void *ctx) {
+    __u32 id = bpf_get_current_pid_tgid();
+    bpf_map_delete_elem(&followed, &id);
+    return 0;
+}
+static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name) {
+    struct state s = {.sk = sk, .name = name};
+    if (msg) {
+        s.name = BPF_CORE_READ(msg, msg_name);
+        unsigned char type = BPF_CORE_READ(msg, msg_iter.iter_type);
+        unsigned long off = BPF_CORE_READ(msg, msg_iter.iov_offset);
+        if (type == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
+            s.buf = BPF_CORE_READ(msg, msg_iter.ubuf) + off;
+            s.avail = 4096;
+        } else if (type == bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
+            const struct iovec *iov = BPF_CORE_READ(msg, msg_iter.__iov);
+            s.buf = BPF_CORE_READ(iov, iov_base) + off;
+            unsigned long len = BPF_CORE_READ(iov, iov_len);
+            s.avail = len > off ? len - off : 0;
+        }
+    }
+    __u64 id = bpf_get_current_pid_tgid();
+    bpf_map_update_elem(&pending, &id, &s, BPF_ANY);
+    return 0;
+}
+static __always_inline int emit(struct state *s, int kind, long result) {
+    struct sock *sk = s->sk;
+    if (!sk || (unsigned long)sk >= (unsigned long)-4095 || (kind >= 3 && result < 0)) return 0;
+    __u32 tid = bpf_get_current_pid_tgid();
+    if (follow_only && !bpf_map_lookup_elem(&followed, &tid)) return 0;
+    struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) {
+        __u32 zero = 0;
+        __u64 *count = bpf_map_lookup_elem(&drops, &zero);
+        if (count) __sync_fetch_and_add(count, 1);
+        return 0;
+    }
+    e->time = bpf_ktime_get_ns();
+    e->socket = (__u64)sk;
+    e->pid = bpf_get_current_pid_tgid() >> 32;
+    e->uid = bpf_get_current_uid_gid();
+    e->kind = kind;
+    e->captured = 0;
+    e->size = kind >= 3 ? result : 0;
+    e->ns = BPF_CORE_READ(sk, __sk_common.skc_net.net, ns.inum);
+    // Pair the process ID with its leader's name even when a worker performs the I/O.
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    if (BPF_CORE_READ_INTO(&e->comm, task, group_leader, comm))
+        bpf_get_current_comm(e->comm, sizeof(e->comm));
+    e->argv_size = 0;
+    e->process_start = 0;
+    if (capture_argv) {
+        e->process_start = BPF_CORE_READ(task, group_leader, start_boottime);
+        struct mm_struct *mm = BPF_CORE_READ(task, mm);
+        unsigned long start = BPF_CORE_READ(mm, arg_start);
+        unsigned long end = BPF_CORE_READ(mm, arg_end);
+        if (start && end > start) {
+            unsigned long len = end - start;
+            unsigned int n = len > sizeof(e->argv) ? sizeof(e->argv) : len;
+            if (!bpf_probe_read_user(e->argv, n, (void *)start))
+                e->argv_size = len > n ? n + 1 : n;
+        }
+    }
+    e->local_port = BPF_CORE_READ(sk, __sk_common.skc_num);
+    e->peer_port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
+    e->family = BPF_CORE_READ(sk, __sk_common.skc_family);
+    if (e->family == 2) {
+        BPF_CORE_READ_INTO((__u32 *)e->local, sk, __sk_common.skc_rcv_saddr);
+        BPF_CORE_READ_INTO((__u32 *)e->peer, sk, __sk_common.skc_daddr);
+    } else {
+        BPF_CORE_READ_INTO((struct in6_addr *)e->local, sk, __sk_common.skc_v6_rcv_saddr);
+        BPF_CORE_READ_INTO((struct in6_addr *)e->peer, sk, __sk_common.skc_v6_daddr);
+    }
+    if (s->name) {
+        struct sockaddr_in6 addr = {};
+        bpf_probe_read_kernel(&addr, sizeof(struct sockaddr_in), s->name);
+        if (addr.sin6_family == 2) {
+            __builtin_memcpy(e->peer, (char *)&addr + 4, 4);
+            e->peer_port = bpf_ntohs(addr.sin6_port);
+        } else if (addr.sin6_family == 10) {
+            bpf_probe_read_kernel(&addr, sizeof(addr), s->name);
+            __builtin_memcpy(e->peer, &addr.sin6_addr, 16);
+            e->peer_port = bpf_ntohs(addr.sin6_port);
+        }
+    }
+    if (s->family) {
+        e->family = s->family;
+        __builtin_memcpy(e->local, s->local, 16);
+        __builtin_memcpy(e->peer, s->peer, 16);
+        e->local_port = s->local_port;
+        e->peer_port = s->peer_port;
+    }
+    if (s->buf && result > 0 && kind >= 3) {
+        unsigned long n = result;
+        if (n > s->avail) n = s->avail;
+        if (n > sizeof(e->data)) n = sizeof(e->data);
+        if (!bpf_probe_read_user(e->data, n, s->buf)) e->captured = n;
+    }
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+static __always_inline int leave(int kind, long result) {
+    __u64 id = bpf_get_current_pid_tgid();
+    struct state *s = bpf_map_lookup_elem(&pending, &id);
+    if (s) { emit(s, kind, result); bpf_map_delete_elem(&pending, &id); }
+    return 0;
+}
+// CO-RE register access for x86-64 and arm64.
+struct pt_regs___x { unsigned long di, si, ax; } CORE;
+struct pt_regs___a { unsigned long regs[31]; } CORE;
+#define REG(x,a) (bpf_core_field_exists(((struct pt_regs___x *)ctx)->di) ? \
+    BPF_CORE_READ((struct pt_regs___x *)ctx,x) : BPF_CORE_READ((struct pt_regs___a *)ctx,regs[a]))
+struct sk_buff { unsigned char *head; __u16 network_header, transport_header; } CORE;
+static __always_inline int endpoints(struct sk_buff *skb, int incoming) {
+    __u64 id = bpf_get_current_pid_tgid();
+    struct state *s = bpf_map_lookup_elem(&pending, &id);
+    if (!s || !skb) return 0;
+    unsigned char *head = BPF_CORE_READ(skb, head);
+    unsigned char *ip = head + BPF_CORE_READ(skb, network_header);
+    unsigned char version = 0;
+    bpf_probe_read_kernel(&version, 1, ip);
+    __u8 *src = incoming ? s->peer : s->local;
+    __u8 *dst = incoming ? s->local : s->peer;
+    if ((version >> 4) == 4) {
+        bpf_probe_read_kernel(src, 4, ip + 12);
+        bpf_probe_read_kernel(dst, 4, ip + 16);
+        s->family = 2;
+    } else if ((version >> 4) == 6) {
+        bpf_probe_read_kernel(src, 16, ip + 8);
+        bpf_probe_read_kernel(dst, 16, ip + 24);
+        s->family = 10;
+    } else return 0;
+    __u16 ports[2] = {};
+    bpf_probe_read_kernel(ports, sizeof(ports), head + BPF_CORE_READ(skb, transport_header));
+    s->local_port = bpf_ntohs(ports[incoming ? 1 : 0]);
+    s->peer_port = bpf_ntohs(ports[incoming ? 0 : 1]);
+    return 0;
+}
+SEC("kprobe") int udp_in(void *ctx) { return endpoints((void *)REG(si,1), 1); }
+SEC("kprobe") int udp_out4(void *ctx) { return endpoints((void *)REG(si,1), 0); }
+SEC("kprobe") int udp_out6(void *ctx) { return endpoints((void *)REG(di,0), 0); }
+SEC("kprobe") int connect_entry(void *ctx) { return enter((void *)REG(di,0), 0, (void *)REG(si,1)); }
+SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)REG(si,1), 0); }
+SEC("kretprobe") int accepted(void *ctx) { struct state s = {.sk=(void *)REG(ax,0)}; return emit(&s,2,0); }
+#define EXIT(fn,kind) SEC("kretprobe") int fn(void *ctx) { return leave(kind,(int)REG(ax,0)); }
+EXIT(connected,1)
+EXIT(udp_sent,3)
+EXIT(udp_received,4)
+EXIT(tcp_sent,5)
+EXIT(tcp_received,6)
+const struct event *unused_event __attribute__((unused));
+char LICENSE[] SEC("license") = "Dual BSD/GPL";

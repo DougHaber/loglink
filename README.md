@@ -1,0 +1,73 @@
+# loglink
+
+loglink is a tool for monitoring network connections and identifying the processes that open or accept them. It uses eBPF on Linux and can also show DNS queries and server names from TLS handshakes (SNI).
+
+## Build and run
+
+Build on Linux with Go 1.26.11 or later. You can also install the command with `go install .`.
+
+```sh
+go build .
+sudo ./loglink
+```
+
+With no arguments, loglink streams a table of TCP connections and UDP conversations. Press Ctrl-C to stop.
+
+Example output
+
+```text
+TIME                 PROTO  PID   UID   USER   PROCESS  SOURCE             DESTINATION      HOST
+2026-12-03 14:05:09  TCP    4821  1000  alice  curl     192.0.2.10:51842   192.0.2.80:443   example.org
+```
+
+Live tracing targets amd64 and arm64 Linux kernels with ring buffers, kprobes, and the socket hooks used in Linux 6.8. The running kernel must expose its type information (BTF), usually at `/sys/kernel/btf/vmlinux`. Run with `sudo`, or grant the collector BPF and performance-monitoring privileges and access to perf events.
+
+## Examples
+
+```sh
+# See what a command connects to, including its child processes
+sudo ./loglink -- curl -s -o /dev/null https://example.com
+
+# Watch an existing process
+sudo ./loglink --pid 1234
+
+# Show DNS queries and replies as separate rows
+sudo ./loglink --dns --dns-mode split
+
+# Write one JSON object per line to log.json (overwrites the file)
+sudo ./loglink -o json -O log.json
+
+# Stream internet connections as JSON, one object per line
+sudo ./loglink --internet-only --output-mode json | jq -c .
+```
+
+When you launch a command with `--`, tracing starts before the command runs. Under `sudo`, the command runs as the invoking user. Its output goes to stderr so you can pipe loglink’s rows to another program. loglink waits for the command and its descendants, then returns the command’s exit status.
+
+## Reading the output
+
+By default, loglink prints a row for each TCP connect attempt or accept. For UDP, it prints one row per socket and peer, then shows that peer again after an idle interval. Use `--udp-idle 0` to disable suppression of repeated UDP rows.
+
+In the connections view, loglink waits up to 200 ms for a TLS, HTTP, or QUIC hostname. A leading `≈` marks a hostname inferred from a recent DNS answer. The IP endpoints appear even when no hostname is available. Use `--app` to see the observed protocol or `--cmdline` to see process arguments when available.
+
+Use `--view events` to show all supported event categories. The default DNS summary pairs queries with replies, and the UDP idle interval still applies. You can narrow either view to TCP (`-t`), UDP (`-u`), DNS (`-d`), TLS (`-T`), HTTP (`-H`), or QUIC (`-q`). The first selector replaces the default selection. Stack switches to combine categories. A decoded DNS message counts as DNS over either TCP or UDP. For example, `-tdI` shows TCP and DNS activity with public remote endpoints. Run `./loglink --help` for all options.
+
+JSON output includes process arguments and the observed application protocol when available. Keep this in mind when sharing a capture, since command arguments can contain credentials.
+
+## Development
+
+```sh
+go fmt ./...
+go vet ./...
+go test ./...
+go build .
+```
+
+A normal build uses the embedded BPF object. The tests run without root. After editing `bpf/watch.c`, run `go generate ./...` and commit the generated Go bindings and BPF object together. Regeneration requires Clang, LLVM, GCC, and the Linux and libbpf headers.
+
+## Name
+
+I named loglink by flipping the name of [LinkLog](https://github.com/DougHaber/LinkLog/), a tool I wrote years ago to generate logs from Linksys SNMP data.
+
+## License
+
+[BSD 3-Clause](LICENSE)
