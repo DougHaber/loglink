@@ -12,6 +12,7 @@ import (
 )
 
 type options struct {
+	version                             bool
 	pid, uid                            uint32
 	process                             string
 	filterUID                           bool
@@ -68,6 +69,7 @@ func parse(args []string) (options, error) {
 	var o options
 	f := pflag.NewFlagSet("loglink", pflag.ContinueOnError)
 	f.Usage = func() { fmt.Fprintln(os.Stderr, "Usage: loglink [flags] [-- command [args...]]"); f.PrintDefaults() }
+	f.BoolVar(&o.version, "version", false, "print the loglink build version and exit")
 	var jsonMode bool
 	f.BoolVarP(&jsonMode, "json", "j", false, "emit detailed JSON objects (same as -o json)")
 	var owner string

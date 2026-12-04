@@ -22,3 +22,9 @@ loglink is a Linux command-line monitor that streams process-attributed network 
 - Use color automatically on a terminal. Hash each username and each normalized IP into a stable palette independent of port, column, and run. Reserve warning and error colors for conditions that merit attention.
 - Name the streaming JSON format `--output-mode json`. Emit one complete JSON object per line so consumers can process events as they arrive. Keep JSON, CSV, and TSV free of terminal escapes and send diagnostics to stderr.
 - When adding protocol details, distinguish an observed TLS hostname from a hostname inferred from recent DNS answers. Preserve the connection event when a hostname or command line is unavailable.
+
+## Versions and release builds
+
+- Store release versions in Git tags of the form `vMAJOR.MINOR.PATCH`. The tagged commit is the release. Development continues on master with ordinary commits. Go derives the binary's module version from the tag or commit, including a dirty suffix for local modifications when VCS information is available.
+- To prepare a release, validate the intended commit, tag it with the chosen version, and run `make dist` from the clean tagged checkout. Check the version with `./loglink --version` after building. Publish the tag and archives when requested. Use a new tag for each release.
+- Keep `--version` and the names of both Linux release archives tied to Go's embedded module version. Builds from a plain source directory without version metadata can report `(devel)`.

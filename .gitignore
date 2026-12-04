@@ -8,6 +8,7 @@ tasks/
 tmp/
 
 /loglink
+/dist/
 
 # Build artifacts, except the embedded probe and checked-in test packets
 *.o

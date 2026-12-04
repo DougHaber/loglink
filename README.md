@@ -13,6 +13,8 @@ go build .
 sudo ./loglink
 ```
 
+For the latest tagged release, use `go install github.com/DougHaber/loglink@latest` once a release tag is published. A local `go build .` builds the checked-out commit. Run `loglink --version` (or `./loglink --version` for a local build) to see its version.
+
 With no arguments, loglink streams a table of TCP connections and UDP conversations. Press Ctrl-C to stop.
 
 Example output
@@ -67,6 +69,8 @@ go build .
 ```
 
 A normal build uses the embedded BPF object. The default tests run without root. On a host with the tracing privileges described above, run `LOGLINK_TEST_BPF=1 go test -count=1 ./...` to exercise the live probes as well. After editing `bpf/watch.c`, run `go generate ./...` and commit the generated Go bindings and BPF object together. Regeneration requires Clang, LLVM, GCC, and the Linux and libbpf headers.
+
+Run `make dist` to build Linux amd64 and arm64 tarballs in `dist/`. Each filename includes the version Go embeds in the executable. For a release, build from a clean checkout of the version tag.
 
 ## Name
 
