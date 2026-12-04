@@ -188,7 +188,7 @@ func (p *engine) quic(f flow, e event, packet []byte, visible bool) {
 						}
 					}
 					p.observe(f, e, "QUIC", name)
-					p.show(e, 5, visible)
+					p.show(e, categoryQUIC, visible)
 					return
 				}
 			}

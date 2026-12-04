@@ -271,10 +271,10 @@ func (out *output) write(e event) {
 		}
 	}
 	lastHeader := "DETAIL"
-	if out.o.view == "connections" && !out.o.selected[2] && !out.o.selected[3] && !out.o.selected[4] && !out.o.selected[5] {
+	if out.o.view == "connections" && !out.o.selected[categoryDNS] && !out.o.selected[categoryTLS] && !out.o.selected[categoryHTTP] && !out.o.selected[categoryQUIC] {
 		headers[1] = "PROTO"
 		lastHeader = "HOST"
-	} else if out.o.view == "connections" && (out.o.selected[0] || out.o.selected[1]) {
+	} else if out.o.view == "connections" && (out.o.selected[categoryTCP] || out.o.selected[categoryUDP]) {
 		lastHeader = "HOST / DETAIL"
 	}
 

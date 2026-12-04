@@ -21,13 +21,34 @@ type options struct {
 	app                                 bool
 	noDimPrivate                        bool
 	fullDNS                             bool
-	selected                            [6]bool
+	selected                            selection
 	internet, cmdline, millis, relative bool
 	format, color, dns, outputFile      string
 	idle                                time.Duration
 }
 
-var categories = []string{"tcp", "udp", "dns", "tls", "http", "quic"}
+type eventCategory int
+
+const (
+	categoryTCP eventCategory = iota
+	categoryUDP
+	categoryDNS
+	categoryTLS
+	categoryHTTP
+	categoryQUIC
+	categoryCount
+)
+
+type selection [categoryCount]bool
+
+var categoryFlags = [categoryCount]struct{ name, short string }{
+	categoryTCP:  {"tcp", "t"},
+	categoryUDP:  {"udp", "u"},
+	categoryDNS:  {"dns", "d"},
+	categoryTLS:  {"tls", "T"},
+	categoryHTTP: {"http", "H"},
+	categoryQUIC: {"quic", "q"},
+}
 
 // pflag silently ignores Go test switches, even inside shorthand stacks.
 // Walk option names only so flag values and child arguments stay literal.
@@ -76,16 +97,16 @@ func parse(args []string) (options, error) {
 	f.Uint32VarP(&o.pid, "pid", "p", 0, "show only network activity from the process with this `PID`")
 	f.StringVarP(&o.process, "process", "P", "", "show only network activity from processes with this exact kernel `name`")
 	f.StringVarP(&owner, "user", "U", "", "show this username or numeric UID")
-	for i, k := range categories {
-		f.BoolFuncP(k, string("tudTHq"[i]), "show "+k+" events", func(value string) error {
+	for category, flag := range categoryFlags {
+		f.BoolFuncP(flag.name, flag.short, "show "+flag.name+" events", func(value string) error {
 			enabled, err := strconv.ParseBool(value)
 			if err != nil {
 				return err
 			}
 			if !enabled {
-				return fmt.Errorf("--%s selects a category and cannot be false", k)
+				return fmt.Errorf("--%s selects a category and cannot be false", flag.name)
 			}
-			o.selected[i] = true
+			o.selected[category] = true
 			return nil
 		})
 	}
@@ -151,9 +172,9 @@ func parse(args []string) (options, error) {
 		!one(o.color, "always", "auto", "never") || !one(o.dns, "split", "summary") {
 		return o, errors.New("invalid arguments (see --help)")
 	}
-	if o.selected == [6]bool{} {
-		for i := range o.selected {
-			o.selected[i] = o.view == "events" || i < 2
+	if o.selected == (selection{}) {
+		for cat := eventCategory(0); cat < categoryCount; cat++ {
+			o.selected[cat] = o.view == "events" || cat == categoryTCP || cat == categoryUDP
 		}
 	}
 	return o, nil

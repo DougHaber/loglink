@@ -136,7 +136,7 @@ func public(ip netip.Addr) bool {
 	}
 	return true
 }
-func (p *engine) show(e event, cat int, visible bool) {
+func (p *engine) show(e event, cat eventCategory, visible bool) {
 	if p.o.selected[cat] && (!p.o.internet || visible) {
 		p.write(e)
 	}
@@ -187,7 +187,7 @@ func (p *engine) flushDNS(now time.Time) {
 			} else {
 				q.e.Detail += " (unanswered)"
 			}
-			p.show(q.e, 2, q.public)
+			p.show(q.e, categoryDNS, q.public)
 		}
 		p.pendingOrder.Remove(q.order)
 		delete(p.pending, k)
@@ -231,14 +231,14 @@ func (p *engine) consume(w watchEvent, e event) {
 		}
 		e.Detail = p.hint(w.Ns, peer.Addr(), e.Time)
 		if p.o.view == "connections" {
-			if p.o.selected[0] && (!p.o.internet || visible) {
+			if p.o.selected[categoryTCP] && (!p.o.internet || visible) {
 				e.Event = "TCP"
 				e.Detail = ""
 				e.Host = p.connectionHost(k, e)
 				p.startConnection(k, e)
 			}
 		} else {
-			p.show(e, 0, visible)
+			p.show(e, categoryTCP, visible)
 		}
 	case udpSend, udpReceive:
 		data := w.Data[:w.Captured]
@@ -248,7 +248,7 @@ func (p *engine) consume(w watchEvent, e event) {
 		}
 		if !p.o.matches(e) {
 			// Keep protocol collection independent of UDP display history.
-			if p.o.selected[5] || (p.o.view == "connections" && p.o.selected[1]) {
+			if p.o.selected[categoryQUIC] || (p.o.view == "connections" && p.o.selected[categoryUDP]) {
 				p.quic(k, e, data, visible)
 			}
 			return
@@ -256,7 +256,7 @@ func (p *engine) consume(w watchEvent, e event) {
 		if p.o.view == "connections" {
 			key := connectionKey(k)
 			h := p.udp[key]
-			if p.o.selected[1] && (!p.o.internet || visible) && (h.last.IsZero() || e.Time.Sub(h.last) >= p.o.idle) {
+			if p.o.selected[categoryUDP] && (!p.o.internet || visible) && (h.last.IsZero() || e.Time.Sub(h.last) >= p.o.idle) {
 				e.Event = "UDP"
 				e.Host = p.connectionHost(k, e)
 				p.startConnection(key, e)
@@ -264,12 +264,12 @@ func (p *engine) consume(w watchEvent, e event) {
 			h.last = e.Time
 			room(p.udp, key, 65536)
 			p.udp[key] = h
-			if p.o.selected[1] || p.o.selected[5] {
+			if p.o.selected[categoryUDP] || p.o.selected[categoryQUIC] {
 				p.quic(k, e, data, visible)
 			}
 			return
 		}
-		if p.o.selected[5] {
+		if p.o.selected[categoryQUIC] {
 			p.quic(k, e, data, visible)
 		}
 		h := p.udp[k]
@@ -284,7 +284,7 @@ func (p *engine) consume(w watchEvent, e event) {
 				e.Detail = strings.TrimSpace(e.Detail + " " + hint)
 			}
 			e.Event = "UDP"
-			p.show(e, 1, visible)
+			p.show(e, categoryUDP, visible)
 			h.suppressed = 0
 		}
 		h.last = e.Time
@@ -329,14 +329,14 @@ func (p *engine) consumeTCPStream(k flow, w *watchEvent, e event, visible bool) 
 				e.Event = "TLS"
 				e.Detail = detail
 				p.observe(k, e, "TLS", strings.TrimPrefix(detail, "sni="))
-				p.show(e, 3, visible)
+				p.show(e, categoryTLS, visible)
 			}
 		} else {
 			n = httpRequest(s.data, &s.body, func(req *http.Request) {
 				e.Event = "HTTP"
 				e.Detail = req.Method + " " + req.Host + req.RequestURI
 				p.observe(k, e, "HTTP", req.Host)
-				p.show(e, 4, visible)
+				p.show(e, categoryHTTP, visible)
 			})
 			if n == 0 {
 				break
@@ -416,7 +416,7 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 				old := p.pending[oldKey]
 				if p.o.dns == "summary" {
 					old.e.Detail += " (reply tracking limit reached)"
-					p.show(old.e, 2, old.public)
+					p.show(old.e, categoryDNS, old.public)
 				}
 				delete(p.pending, oldKey)
 				p.pendingOrder.Remove(oldest)
@@ -426,7 +426,7 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 		p.pending[key] = query{order: prior.order, e: e, public: visible}
 		if p.o.dns == "split" {
 			e.Event = "DNS_QUERY"
-			p.show(e, 2, visible)
+			p.show(e, categoryDNS, visible)
 		}
 		return true
 	}
@@ -483,7 +483,7 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 		e.Event = "DNS_REPLY"
 	}
 	e.Detail = detail
-	p.show(e, 2, visible)
+	p.show(e, categoryDNS, visible)
 	return true
 }
 

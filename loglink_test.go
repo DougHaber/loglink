@@ -18,19 +18,19 @@ import (
 func TestSelectors(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
-		want [6]bool
+		want selection
 	}{
-		{nil, [6]bool{true, true}},
-		{[]string{"--view", "events"}, [6]bool{true, true, true, true, true, true}},
-		{[]string{"-t"}, [6]bool{0: true}},
-		{[]string{"-u"}, [6]bool{1: true}},
-		{[]string{"-d"}, [6]bool{2: true}},
-		{[]string{"-T"}, [6]bool{3: true}},
-		{[]string{"-H"}, [6]bool{4: true}},
-		{[]string{"-q"}, [6]bool{5: true}},
-		{[]string{"--tcp=true", "-t", "--dns=1"}, [6]bool{0: true, 2: true}},
-		{[]string{"-tdt"}, [6]bool{0: true, 2: true}},
-		{[]string{"--dns", "--tcp"}, [6]bool{0: true, 2: true}},
+		{nil, selection{categoryTCP: true, categoryUDP: true}},
+		{[]string{"--view", "events"}, selection{true, true, true, true, true, true}},
+		{[]string{"-t"}, selection{categoryTCP: true}},
+		{[]string{"-u"}, selection{categoryUDP: true}},
+		{[]string{"-d"}, selection{categoryDNS: true}},
+		{[]string{"-T"}, selection{categoryTLS: true}},
+		{[]string{"-H"}, selection{categoryHTTP: true}},
+		{[]string{"-q"}, selection{categoryQUIC: true}},
+		{[]string{"--tcp=true", "-t", "--dns=1"}, selection{categoryTCP: true, categoryDNS: true}},
+		{[]string{"-tdt"}, selection{categoryTCP: true, categoryDNS: true}},
+		{[]string{"--dns", "--tcp"}, selection{categoryTCP: true, categoryDNS: true}},
 	} {
 		o, err := parse(tc.args)
 		if err != nil || o.selected != tc.want {
@@ -252,7 +252,7 @@ func TestConnectionHost(t *testing.T) {
 
 func TestOutputFlagsAndCommandColumn(t *testing.T) {
 	o, err := parse([]string{"-TD", "-U", "0", "-V", "connections", "-C", "always", "-o", "table", "--app", "--cmdline"})
-	if err != nil || !o.selected[3] || !o.fullDNS || !o.filterUID || o.uid != 0 {
+	if err != nil || !o.selected[categoryTLS] || !o.fullDNS || !o.filterUID || o.uid != 0 {
 		t.Fatal(o, err)
 	}
 	var b bytes.Buffer
