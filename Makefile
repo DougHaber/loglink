@@ -12,6 +12,7 @@ dist:
 		test -n "$$version"; \
 		if [ "$$version" = "(devel)" ]; then version=devel; fi; \
 		archive="loglink-$$version-linux-$$arch.tar.gz"; \
-		tar -czf "$$stage/$$archive" README.md LICENSE THIRD_PARTY_NOTICES LICENSES/GPL-2.0-only.txt -C "$$stage" loglink; \
+		tar -czf "$$stage/$$archive" README.md LICENSE THIRD_PARTY_NOTICES LICENSES/GPL-2.0-only.txt \
+			docs/images/curl-events.png testdata/NOTICE -C "$$stage" loglink; \
 	done; \
 	mv "$$stage"/*.tar.gz dist/
