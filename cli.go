@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/pflag"
@@ -25,6 +26,42 @@ type options struct {
 }
 
 var categories = []string{"tcp", "udp", "dns", "tls", "http", "quic"}
+
+// pflag silently ignores Go test switches, even inside shorthand stacks.
+// Walk option names only so flag values and child arguments stay literal.
+func rejectTestSwitches(f *pflag.FlagSet, args []string) error {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		name, _, attached := strings.Cut(arg, "=")
+		if long, ok := strings.CutPrefix(name, "--"); ok {
+			if flag := f.Lookup(long); flag != nil && flag.NoOptDefVal == "" && !attached {
+				i++
+			}
+			continue
+		}
+		short, ok := strings.CutPrefix(name, "-")
+		for ok && len(short) > 0 {
+			if strings.HasPrefix(short, "test.") {
+				return fmt.Errorf("unknown switch: %s", arg)
+			}
+			flag := f.ShorthandLookup(short[:1])
+			short = short[1:]
+			if flag == nil {
+				break
+			}
+			if flag.NoOptDefVal == "" {
+				if short == "" && !attached {
+					i++
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
 
 func parse(args []string) (options, error) {
 	var o options
@@ -56,6 +93,9 @@ func parse(args []string) (options, error) {
 	f.StringVarP(&o.color, "color", "C", defaultColor, "auto, always or never (NO_COLOR disables color by default)")
 	f.StringVar(&o.dns, "dns-mode", "summary", "summary or split")
 	f.DurationVar(&o.idle, "udp-idle", time.Minute, "idle interval before repeating a UDP peer")
+	if err := rejectTestSwitches(f, args); err != nil {
+		return o, err
+	}
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}

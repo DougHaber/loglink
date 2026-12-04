@@ -36,9 +36,16 @@ func TestSelectors(t *testing.T) {
 			t.Errorf("parse(%v): selected %v, error %v; want %v", tc.args, o.selected, err, tc.want)
 		}
 	}
-	for _, arg := range []string{"--internet", "--internet_only", "-thing"} {
+	for _, arg := range []string{"--internet", "--internet_only", "-thing", "-test.example", "-ttest.example"} {
 		if _, err := parse([]string{arg}); err == nil {
 			t.Fatal(arg)
+		}
+	}
+}
+func TestLiteralTestSwitch(t *testing.T) {
+	for _, args := range [][]string{{"--process", "-test.example"}, {"-tP", "-test.example"}, {"--", "program", "-test.example"}} {
+		if _, err := parse(args); err != nil {
+			t.Errorf("parse(%v): %v", args, err)
 		}
 	}
 }
