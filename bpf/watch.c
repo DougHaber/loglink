@@ -47,7 +47,7 @@ struct {
     __type(value, struct state);
 } pending SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 1 << 24); } events SEC(".maps");
-struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key,__u32); __type(value,__u64); } drops SEC(".maps");
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 2); __type(key,__u32); __type(value,__u64); } drops SEC(".maps");
 // A task pointer stays stable when a non-leader exec changes its numeric TID.
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -67,6 +67,11 @@ struct {
 const volatile __u8 capture_argv = 0;
 const volatile __u8 follow_only = 0;
 
+static __always_inline void count_loss(__u32 index) {
+    __u64 *count = bpf_map_lookup_elem(&drops, &index);
+    if (count) __sync_fetch_and_add(count, 1);
+}
+
 struct mm_struct { unsigned long arg_start, arg_end; } CORE;
 struct task_struct { struct mm_struct *mm; __u64 start_boottime; int pid; struct task_struct *group_leader; char comm[16]; } CORE;
 SEC("raw_tracepoint/sched_process_fork")
@@ -82,7 +87,7 @@ int follow_fork(struct bpf_raw_tracepoint_args *args) {
     {
         __u64 child = args->args[1];
         __u8 yes = 1;
-        bpf_map_update_elem(&followed, &child, &yes, BPF_ANY);
+        if (bpf_map_update_elem(&followed, &child, &yes, BPF_ANY)) count_loss(1);
     }
     return 0;
 }
@@ -93,6 +98,8 @@ int follow_exit(void *ctx) {
     return 0;
 }
 static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name) {
+    __u64 task = bpf_get_current_task();
+    if (follow_only && !bpf_map_lookup_elem(&followed, &task)) return 0;
     struct state s = {.sk = sk, .name = name};
     if (msg) {
         s.name = BPF_CORE_READ(msg, msg_name);
@@ -115,7 +122,7 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
         }
     }
     __u64 id = bpf_get_current_pid_tgid();
-    bpf_map_update_elem(&pending, &id, &s, BPF_ANY);
+    if (bpf_map_update_elem(&pending, &id, &s, BPF_ANY)) count_loss(0);
     return 0;
 }
 static __always_inline int emit(struct state *s, int kind, long result) {
@@ -125,9 +132,7 @@ static __always_inline int emit(struct state *s, int kind, long result) {
     if (follow_only && !bpf_map_lookup_elem(&followed, &task_key)) return 0;
     struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
     if (!e) {
-        __u32 zero = 0;
-        __u64 *count = bpf_map_lookup_elem(&drops, &zero);
-        if (count) __sync_fetch_and_add(count, 1);
+        count_loss(0);
         return 0;
     }
     e->time = bpf_ktime_get_boot_ns();

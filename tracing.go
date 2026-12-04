@@ -65,13 +65,15 @@ func run(ctx context.Context, o options) (runErr error) {
 	}
 	defer reader.Close()
 	// Detach every producer before flushing so ongoing traffic cannot prolong shutdown.
-	var producers []link.Link
+	var entries, producers []link.Link
 	stopProducers := func() error {
 		var err error
-		for _, producer := range producers {
-			err = errors.Join(err, producer.Close())
+		for _, group := range [][]link.Link{entries, producers} {
+			for _, probe := range group {
+				err = errors.Join(err, probe.Close())
+			}
 		}
-		producers = nil
+		entries, producers = nil, nil
 		return err
 	}
 	defer stopProducers()
@@ -94,7 +96,7 @@ func run(ctx context.Context, o options) (runErr error) {
 			if err != nil {
 				return fmt.Errorf("attach %s: %w", p.name, err)
 			}
-			defer l.Close()
+			entries = append(entries, l)
 		}
 	}
 	for name, prog := range map[string]*ebpf.Program{
@@ -104,7 +106,7 @@ func run(ctx context.Context, o options) (runErr error) {
 		if err != nil {
 			return fmt.Errorf("attach %s: %w", name, err)
 		}
-		defer l.Close()
+		entries = append(entries, l)
 	}
 	var uptime unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &uptime); err != nil {
@@ -138,7 +140,7 @@ func run(ctx context.Context, o options) (runErr error) {
 			if err != nil {
 				return fmt.Errorf("attach %s: %w", name, err)
 			}
-			defer l.Close()
+			entries = append(entries, l)
 		}
 		childCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -181,8 +183,18 @@ func run(ctx context.Context, o options) (runErr error) {
 	}
 	next := time.Now()
 	var lost uint64
+	var followErr error
 	reportDrops := func() error {
 		var count uint64
+		if len(o.argv) > 0 {
+			if err := obj.Drops.Lookup(uint32(1), &count); err != nil {
+				return err
+			}
+			if count != 0 && followErr == nil {
+				fmt.Fprintln(os.Stderr, "stopping capture because descendant tracking failed")
+				followErr = fmt.Errorf("lost track of command descendants (%d failed fork registrations)", count)
+			}
+		}
 		if err := obj.Drops.Lookup(uint32(0), &count); err != nil {
 			return err
 		}
@@ -213,6 +225,9 @@ func run(ctx context.Context, o options) (runErr error) {
 			}
 			if err := reportDrops(); err != nil {
 				return err
+			}
+			if followErr != nil {
+				break
 			}
 			next = time.Now().Add(250 * time.Millisecond)
 		}
@@ -257,6 +272,9 @@ func run(ctx context.Context, o options) (runErr error) {
 	}
 	if done != nil {
 		childErr = <-done
+	}
+	if followErr != nil {
+		return followErr
 	}
 	return childErr
 }
