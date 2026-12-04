@@ -43,6 +43,7 @@ const (
 	watchMapEvents         = "events"
 	watchMapFollowed       = "followed"
 	watchMapLauncher       = "launcher"
+	watchMapPayloads       = "payloads"
 	watchMapPending        = "pending"
 	watchProgAccepted      = "accepted"
 	watchProgConnect4Entry = "connect4_entry"
@@ -135,6 +136,7 @@ type watchMapSpecs struct {
 	Events   *ebpf.MapSpec `ebpf:"events"`
 	Followed *ebpf.MapSpec `ebpf:"followed"`
 	Launcher *ebpf.MapSpec `ebpf:"launcher"`
+	Payloads *ebpf.MapSpec `ebpf:"payloads"`
 	Pending  *ebpf.MapSpec `ebpf:"pending"`
 }
 
@@ -171,6 +173,7 @@ type watchMaps struct {
 	Events   *ebpf.Map `ebpf:"events"`
 	Followed *ebpf.Map `ebpf:"followed"`
 	Launcher *ebpf.Map `ebpf:"launcher"`
+	Payloads *ebpf.Map `ebpf:"payloads"`
 	Pending  *ebpf.Map `ebpf:"pending"`
 }
 
@@ -180,6 +183,7 @@ func (m *watchMaps) Close() error {
 		m.Events,
 		m.Followed,
 		m.Launcher,
+		m.Payloads,
 		m.Pending,
 	)
 }

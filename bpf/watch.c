@@ -21,12 +21,13 @@ struct sock { struct sock_common __sk_common; struct socket *sk_socket; } CORE;
 struct iovec { void *iov_base; unsigned long iov_len; } CORE;
 struct iov_iter {
     unsigned char iter_type;
-    unsigned long iov_offset, count;
+    unsigned long iov_offset, count, nr_segs;
     void *ubuf;
     const struct iovec *__iov, *iov;
 } CORE;
 enum iter_type { ITER_UBUF, ITER_IOVEC };
 struct msghdr { void *msg_name; struct iov_iter msg_iter; } CORE;
+#define PAYLOAD_SIZE 4096
 struct event {
     __u64 time, socket, process_start;
     __u32 argv_size;
@@ -34,9 +35,11 @@ struct event {
     __u32 pid, uid, ns, size, captured;
     __u16 local_port, peer_port, family, kind;
     char comm[16];
-    __u8 local[16], peer[16], data[4096];
+    __u8 local[16], peer[16], data[PAYLOAD_SIZE];
 };
 struct state { struct sock *sk; void *name, *buf; unsigned long avail;
+    const struct iovec *iov;
+    unsigned long nr_segs, offset;
     __u8 local[16], peer[16];
     __u16 family, local_port, peer_port;
 };
@@ -115,15 +118,83 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
                 iov = BPF_CORE_READ(msg, msg_iter.__iov);
             else
                 iov = BPF_CORE_READ(msg, msg_iter.iov);
-            s.buf = BPF_CORE_READ(iov, iov_base) + off;
-            unsigned long len = BPF_CORE_READ(iov, iov_len);
-            s.avail = len > off ? len - off : 0;
-            if (s.avail > count) s.avail = count;
+            s.iov = iov;
+            s.nr_segs = BPF_CORE_READ(msg, msg_iter.nr_segs);
+            s.offset = off;
+            s.avail = count;
         }
     }
     __u64 id = bpf_get_current_pid_tgid();
     if (bpf_map_update_elem(&pending, &id, &s, BPF_ANY)) count_loss(0);
     return 0;
+}
+// The stored cursor addresses the caller's kernel-owned iovec array, which
+// remains live through the socket function's return probe. The iterator in
+// msghdr itself may already have advanced by then.
+struct payload_scratch {
+    // Give the verifier independent bounds for destination offset and length.
+    // Only the first PAYLOAD_SIZE bytes are ever returned to userspace.
+    __u8 data[2 * PAYLOAD_SIZE];
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct payload_scratch);
+} payloads SEC(".maps");
+
+struct gather {
+    struct payload_scratch *scratch;
+    const struct iovec *iov;
+    unsigned long offset;
+    __u32 limit, copied;
+};
+
+static long gather_segment(__u32 index, void *ctx) {
+    struct gather *g = ctx;
+    __u32 pos = g->copied;
+    if (pos >= PAYLOAD_SIZE || pos >= g->limit) return 1;
+    struct iovec v;
+    if (bpf_probe_read_kernel(&v, sizeof(v), &g->iov[index])) return 1;
+    unsigned long offset = index == 0 ? g->offset : 0;
+    if (offset > v.iov_len) return 1;
+    unsigned long n = v.iov_len - offset;
+    if (n > g->limit - pos) n = g->limit - pos;
+    if (n > PAYLOAD_SIZE) return 1;
+    if (n && bpf_probe_read_user(g->scratch->data + pos, n, v.iov_base + offset))
+        return 1;
+    g->copied = pos + n;
+    return g->copied == g->limit;
+}
+
+static __always_inline void capture_payload(struct event *e, struct state *s, unsigned long n) {
+    if (n > s->avail) n = s->avail;
+    if (n > PAYLOAD_SIZE) n = PAYLOAD_SIZE;
+    if (!n) return;
+    if (s->iov && s->nr_segs > 1) {
+        __u32 zero = 0;
+        struct payload_scratch *scratch = bpf_map_lookup_elem(&payloads, &zero);
+        if (!scratch) return;
+        struct gather g = {.scratch = scratch, .iov = s->iov, .offset = s->offset, .limit = n};
+        // Linux accepts up to UIO_MAXIOV (1024) descriptors per operation.
+        __u32 segments = s->nr_segs > 1024 ? 1024 : s->nr_segs;
+        bpf_loop(segments, gather_segment, &g, 0);
+        __u32 copied = g.copied;
+        if (copied <= PAYLOAD_SIZE &&
+            !bpf_probe_read_kernel(e->data, copied, scratch->data))
+            e->captured = copied;
+        return;
+    }
+    void *buf = s->buf;
+    if (s->iov && s->nr_segs == 1) {
+        struct iovec v;
+        if (bpf_probe_read_kernel(&v, sizeof(v), s->iov) || s->offset >= v.iov_len)
+            return;
+        if (n > v.iov_len - s->offset) n = v.iov_len - s->offset;
+        buf = v.iov_base + s->offset;
+    }
+    barrier_var(n);
+    if (buf && n <= PAYLOAD_SIZE && !bpf_probe_read_user(e->data, n, buf)) e->captured = n;
 }
 static __always_inline int emit(struct state *s, int kind, long result) {
     struct sock *sk = s->sk;
@@ -196,12 +267,7 @@ static __always_inline int emit(struct state *s, int kind, long result) {
         e->local_port = s->local_port;
         e->peer_port = s->peer_port;
     }
-    if (s->buf && result > 0 && kind >= 3) {
-        unsigned long n = result;
-        if (n > s->avail) n = s->avail;
-        if (n > sizeof(e->data)) n = sizeof(e->data);
-        if (!bpf_probe_read_user(e->data, n, s->buf)) e->captured = n;
-    }
+    if (result > 0 && kind >= 3) capture_payload(e, s, result);
     bpf_ringbuf_submit(e, 0);
     return 0;
 }

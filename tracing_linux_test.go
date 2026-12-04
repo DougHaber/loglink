@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -343,6 +344,66 @@ for flags in (socket.MSG_PEEK, 0):
 	var row event
 	if err := json.Unmarshal(data, &row); err != nil || row.Event != "HTTP" || row.Detail != "GET example.org/normal" {
 		t.Fatalf("expected exactly one ordinary receive, got %q (%v)", data, err)
+	}
+}
+
+// Echo each request so the followed command exercises both send and receive.
+func TestTCPVectorPayload(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			defer conn.Close()
+			io.Copy(conn, conn)
+		}
+	}()
+	const script = `import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+s.settimeout(5)
+for mode in ("flat", "vector"):
+    data = ("GET /%s HTTP/1.1\r\nHost: example.org\r\n\r\n" % mode).encode()
+    if mode == "flat":
+        s.sendall(data)
+        assert s.recv(len(data), socket.MSG_WAITALL) == data
+    else:
+        parts = [data[:2], b"", data[2:7], data[7:]]
+        assert s.sendmsg(parts) == len(data)
+        buffers = [bytearray(len(part)) for part in parts]
+        assert s.recvmsg_into(buffers, 0, socket.MSG_WAITALL)[0] == len(data)
+        assert b"".join(buffers) == data`
+	path := filepath.Join(t.TempDir(), "events")
+	o, err := parse([]string{"-H", "-o", "json", "-O", path, "--", "python3", "-c",
+		script, fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := run(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	for _, mode := range []string{"flat", "flat", "vector", "vector"} {
+		var row event
+		if err := decoder.Decode(&row); err != nil || row.Event != "HTTP" || row.Detail != "GET example.org/"+mode {
+			t.Fatalf("expected %s request, got %+v (%v)", mode, row, err)
+		}
+	}
+	var extra event
+	if err := decoder.Decode(&extra); err != io.EOF {
+		t.Fatalf("unexpected trailing row %+v (%v)", extra, err)
 	}
 }
 
