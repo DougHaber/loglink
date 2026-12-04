@@ -445,7 +445,15 @@ func TestHiddenDNSReplyEnrichesPublicConnection(t *testing.T) {
 	for _, kind := range []uint16{3, 4} {
 		if kind == 4 {
 			m.Response = true
-			m.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET, TTL: 60}, Body: &dnsmessage.AResource{A: [4]byte{1, 1, 1, 1}}}}
+			alias := dnsmessage.MustNewName("Alias.example.org.")
+			header := func(n dnsmessage.Name) dnsmessage.ResourceHeader {
+				return dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 60}
+			}
+			m.Answers = []dnsmessage.Resource{
+				{Header: header(alias), Body: &dnsmessage.AResource{A: [4]byte{1, 1, 1, 1}}},
+				{Header: header(dnsmessage.MustNewName("unrelated.org.")), Body: &dnsmessage.AResource{A: [4]byte{8, 8, 8, 8}}},
+				{Header: header(name), Body: &dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName("alias.example.org.")}},
+			}
 		}
 		data, err := m.Pack()
 		if err != nil {
@@ -460,6 +468,13 @@ func TestHiddenDNSReplyEnrichesPublicConnection(t *testing.T) {
 	if len(got) != 1 || got[0].Event != "TCP" || got[0].Host != "≈example.org" {
 		t.Fatalf("rows: %+v", got)
 	}
+	e.Destination = netip.MustParseAddr("8.8.8.8")
+	p.consume(watchEvent{Kind: tcpConnect}, e)
+	p.advance(e.Time.Add(enrichmentWindow))
+	if len(got) != 2 || got[1].Host != "" || p.hint(0, e.Destination, e.Time) != "" {
+		t.Fatalf("unrelated DNS answer supplied a hint: %+v", got)
+	}
+
 }
 
 func TestDelimitedControlCharacters(t *testing.T) {

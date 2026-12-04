@@ -338,6 +338,33 @@ func (p *engine) consumeTCPStream(k flow, w *watchEvent, e event, visible bool) 
 	}
 }
 
+// Return the reachable answer owners and the shortest alias TTL on each path.
+// Answers can arrive in any order. A repeated owner ends a malformed cycle.
+func answerOwners(q dnsmessage.Question, answers []dnsmessage.Resource) map[string]uint32 {
+	aliases := make(map[string]dnsmessage.Resource)
+	for _, r := range answers {
+		if _, ok := r.Body.(*dnsmessage.CNAMEResource); ok && r.Header.Class == q.Class {
+			aliases[strings.ToLower(r.Header.Name.String())] = r
+		}
+	}
+	owners := make(map[string]uint32)
+	owner := strings.ToLower(q.Name.String())
+	ttl := ^uint32(0)
+	for {
+		if _, seen := owners[owner]; seen {
+			break
+		}
+		owners[owner] = ttl
+		alias, ok := aliases[owner]
+		if !ok {
+			break
+		}
+		ttl = min(ttl, alias.Header.TTL)
+		owner = strings.ToLower(alias.Body.(*dnsmessage.CNAMEResource).CNAME.String())
+	}
+	return owners
+}
+
 func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool {
 	var m dnsmessage.Message
 	if m.Unpack(data) != nil || len(m.Questions) == 0 {
@@ -364,6 +391,10 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 	}
 	prior, matched := p.pending[key]
 	delete(p.pending, key)
+	var owners map[string]uint32
+	if matched && m.RCode == dnsmessage.RCodeSuccess && q.Class == dnsmessage.ClassINET {
+		owners = answerOwners(q, m.Answers)
+	}
 	answers := []string{}
 	for _, r := range m.Answers {
 		var ip netip.Addr
@@ -379,8 +410,9 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 			continue
 		}
 		answers = append(answers, ip.String())
-		if matched && r.Header.TTL > 0 {
-			p.remember(w.Ns, prior.e.PID, ip, name, e.Time.Add(time.Duration(r.Header.TTL)*time.Second))
+		ttl := min(r.Header.TTL, owners[strings.ToLower(r.Header.Name.String())])
+		if r.Header.Class == q.Class && ttl > 0 {
+			p.remember(w.Ns, prior.e.PID, ip, name, e.Time.Add(time.Duration(ttl)*time.Second))
 			h := host{w.Ns, ip}
 			room(p.hosts, h, 16384)
 			if p.hosts[h] == nil {
@@ -388,7 +420,7 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 			}
 			for _, n := range []string{name, strings.TrimSuffix(r.Header.Name.String(), ".")} {
 				room(p.hosts[h], n, 32)
-				p.hosts[h][n] = e.Time.Add(time.Duration(r.Header.TTL) * time.Second)
+				p.hosts[h][n] = e.Time.Add(time.Duration(ttl) * time.Second)
 			}
 		}
 	}
