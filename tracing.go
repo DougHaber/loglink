@@ -39,6 +39,105 @@ func captureEpoch(now time.Time, uptime time.Duration) time.Time {
 	return now.Round(0).Add(-uptime)
 }
 
+type probeLinks struct {
+	entries, returns []link.Link
+}
+
+// Detach entries first so they cannot start new observations during shutdown.
+// Clearing both groups makes deferred cleanup safe after an explicit close.
+func (links *probeLinks) close() error {
+	var err error
+	for _, group := range [][]link.Link{links.entries, links.returns} {
+		for _, probe := range group {
+			err = errors.Join(err, probe.Close())
+		}
+	}
+	links.entries, links.returns = nil, nil
+	return err
+}
+
+func (links *probeLinks) attachNetwork(obj *watchObjects) error {
+	for _, p := range []struct {
+		name        string
+		entry, exit *ebpf.Program
+	}{
+		{"tcp_v4_connect", obj.Connect4Entry, obj.Connected4}, {"tcp_v6_connect", obj.ConnectEntry, obj.Connected},
+		{"inet_csk_accept", nil, obj.Accepted}, {"udp_sendmsg", obj.IoEntry, obj.UdpSent}, {"udpv6_sendmsg", obj.IoEntry, obj.UdpSent},
+		{"udp_recvmsg", obj.UdpRecvEntry, obj.UdpReceived}, {"udpv6_recvmsg", obj.UdpRecvEntry, obj.UdpReceived},
+		{"tcp_sendmsg", obj.IoEntry, obj.TcpSent}, {"tcp_recvmsg", obj.TcpRecvEntry, obj.TcpReceived},
+	} {
+		l, err := link.Kretprobe(p.name, p.exit, nil)
+		if err != nil {
+			return fmt.Errorf("attach %s return: %w", p.name, err)
+		}
+		links.returns = append(links.returns, l)
+		if p.entry != nil {
+			l, err := link.Kprobe(p.name, p.entry, nil)
+			if err != nil {
+				return fmt.Errorf("attach %s: %w", p.name, err)
+			}
+			links.entries = append(links.entries, l)
+		}
+	}
+	for name, prog := range map[string]*ebpf.Program{
+		"skb_consume_udp": obj.UdpIn, "ip_send_skb": obj.UdpOut4, "ip6_send_skb": obj.UdpOut6,
+	} {
+		l, err := link.Kprobe(name, prog, nil)
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		links.entries = append(links.entries, l)
+	}
+	return nil
+}
+
+func (links *probeLinks) attachFollow(obj *watchObjects) error {
+	for name, prog := range map[string]*ebpf.Program{"sched_process_fork": obj.FollowFork, "sched_process_exit": obj.FollowExit} {
+		l, err := link.AttachRawTracepoint(link.RawTracepointOptions{Name: name, Program: prog})
+		if err != nil {
+			return fmt.Errorf("attach %s: %w", name, err)
+		}
+		links.entries = append(links.entries, l)
+	}
+	return nil
+}
+
+type recordDecoder struct {
+	base    time.Time
+	cmdline bool
+	names   map[uint32]string
+}
+
+func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error) {
+	if err := binary.Read(bytes.NewReader(sample), binary.LittleEndian, w); err != nil {
+		return event{}, false, err
+	}
+	if w.Captured > uint32(len(w.Data)) || w.Kind < tcpConnect || w.Kind > tcpReceive {
+		return event{}, false, nil
+	}
+	name, ok := d.names[w.Uid]
+	if !ok {
+		name = strconv.FormatUint(uint64(w.Uid), 10)
+		if u, err := user.LookupId(name); err == nil {
+			name = u.Username
+		}
+		d.names[w.Uid] = name
+	}
+	var comm []byte
+	for _, c := range w.Comm {
+		if c == 0 {
+			break
+		}
+		comm = append(comm, byte(c))
+	}
+	e := event{Time: d.base.Add(time.Duration(w.Time)), PID: w.Pid, UID: w.Uid, User: name, Process: string(comm),
+		Source: address(w.Local, w.Family), Destination: address(w.Peer, w.Family), SourcePort: w.LocalPort, DestinationPort: w.PeerPort}
+	if d.cmdline {
+		e.setCommand(capturedCommand(w))
+	}
+	return e, true, nil
+}
+
 func run(ctx context.Context, o options) (runErr error) {
 	var obj watchObjects
 	spec, err := loadWatch()
@@ -64,49 +163,10 @@ func run(ctx context.Context, o options) (runErr error) {
 		return err
 	}
 	defer reader.Close()
-	// Detach every producer before flushing so ongoing traffic cannot prolong shutdown.
-	var entries, producers []link.Link
-	stopProducers := func() error {
-		var err error
-		for _, group := range [][]link.Link{entries, producers} {
-			for _, probe := range group {
-				err = errors.Join(err, probe.Close())
-			}
-		}
-		entries, producers = nil, nil
+	var links probeLinks
+	defer links.close()
+	if err := links.attachNetwork(&obj); err != nil {
 		return err
-	}
-	defer stopProducers()
-	for _, p := range []struct {
-		name        string
-		entry, exit *ebpf.Program
-	}{
-		{"tcp_v4_connect", obj.Connect4Entry, obj.Connected4}, {"tcp_v6_connect", obj.ConnectEntry, obj.Connected},
-		{"inet_csk_accept", nil, obj.Accepted}, {"udp_sendmsg", obj.IoEntry, obj.UdpSent}, {"udpv6_sendmsg", obj.IoEntry, obj.UdpSent},
-		{"udp_recvmsg", obj.UdpRecvEntry, obj.UdpReceived}, {"udpv6_recvmsg", obj.UdpRecvEntry, obj.UdpReceived},
-		{"tcp_sendmsg", obj.IoEntry, obj.TcpSent}, {"tcp_recvmsg", obj.TcpRecvEntry, obj.TcpReceived},
-	} {
-		l, err := link.Kretprobe(p.name, p.exit, nil)
-		if err != nil {
-			return fmt.Errorf("attach %s return: %w", p.name, err)
-		}
-		producers = append(producers, l)
-		if p.entry != nil {
-			l, err := link.Kprobe(p.name, p.entry, nil)
-			if err != nil {
-				return fmt.Errorf("attach %s: %w", p.name, err)
-			}
-			entries = append(entries, l)
-		}
-	}
-	for name, prog := range map[string]*ebpf.Program{
-		"skb_consume_udp": obj.UdpIn, "ip_send_skb": obj.UdpOut4, "ip6_send_skb": obj.UdpOut6,
-	} {
-		l, err := link.Kprobe(name, prog, nil)
-		if err != nil {
-			return fmt.Errorf("attach %s: %w", name, err)
-		}
-		entries = append(entries, l)
 	}
 	var uptime unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &uptime); err != nil {
@@ -135,12 +195,8 @@ func run(ctx context.Context, o options) (runErr error) {
 	var childErr error
 
 	if len(o.argv) > 0 {
-		for name, prog := range map[string]*ebpf.Program{"sched_process_fork": obj.FollowFork, "sched_process_exit": obj.FollowExit} {
-			l, err := link.AttachRawTracepoint(link.RawTracepointOptions{Name: name, Program: prog})
-			if err != nil {
-				return fmt.Errorf("attach %s: %w", name, err)
-			}
-			entries = append(entries, l)
+		if err := links.attachFollow(&obj); err != nil {
+			return err
 		}
 		childCtx, cancel := context.WithCancel(ctx)
 		// On every exit, stop and reap a still-running direct child before
@@ -159,34 +215,12 @@ func run(ctx context.Context, o options) (runErr error) {
 			return err
 		}
 	}
-	names := map[uint32]string{}
+	decoder := recordDecoder{base: base, cmdline: o.cmdline, names: make(map[uint32]string)}
 	consume := func(record ringbuf.Record) error {
 		var w watchEvent
-		if err := binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &w); err != nil {
+		e, ok, err := decoder.decode(record.RawSample, &w)
+		if err != nil || !ok {
 			return err
-		}
-		if w.Captured > uint32(len(w.Data)) || w.Kind < tcpConnect || w.Kind > tcpReceive {
-			return nil
-		}
-		name, ok := names[w.Uid]
-		if !ok {
-			name = strconv.FormatUint(uint64(w.Uid), 10)
-			if u, err := user.LookupId(name); err == nil {
-				name = u.Username
-			}
-			names[w.Uid] = name
-		}
-		var comm []byte
-		for _, c := range w.Comm {
-			if c == 0 {
-				break
-			}
-			comm = append(comm, byte(c))
-		}
-		e := event{Time: base.Add(time.Duration(w.Time)), PID: w.Pid, UID: w.Uid, User: name, Process: string(comm),
-			Source: address(w.Local, w.Family), Destination: address(w.Peer, w.Family), SourcePort: w.LocalPort, DestinationPort: w.PeerPort}
-		if o.cmdline {
-			e.setCommand(capturedCommand(&w))
 		}
 		engine.consume(w, e)
 		return display.err
@@ -267,7 +301,7 @@ func run(ctx context.Context, o options) (runErr error) {
 			return err
 		}
 	}
-	if err := stopProducers(); err != nil {
+	if err := links.close(); err != nil {
 		return err
 	}
 	if err := reportDrops(); err != nil {

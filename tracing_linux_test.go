@@ -345,3 +345,34 @@ for flags in (socket.MSG_PEEK, 0):
 		t.Fatalf("expected exactly one ordinary receive, got %q (%v)", data, err)
 	}
 }
+
+type trackedProbe struct {
+	link.Link
+	name  string
+	order *[]string
+	err   error
+}
+
+func (p trackedProbe) Close() error {
+	*p.order = append(*p.order, p.name)
+	return p.err
+}
+
+func TestProbeLinksCleanup(t *testing.T) {
+	var order []string
+	failure := errors.New("detach failed")
+	// A later entry attachment failed after its return probe was attached.
+	links := probeLinks{
+		entries: []link.Link{trackedProbe{name: "entry", order: &order, err: failure}},
+		returns: []link.Link{trackedProbe{name: "return1", order: &order}, trackedProbe{name: "return2", order: &order}},
+	}
+	if err := links.close(); !errors.Is(err, failure) {
+		t.Fatalf("first close returned %v", err)
+	}
+	if err := links.close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ","); got != "entry,return1,return2" {
+		t.Fatalf("detach order = %s", got)
+	}
+}
