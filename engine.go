@@ -33,7 +33,11 @@ type flow struct {
 	peer   netip.AddrPort
 	kind   uint16
 }
+
+const maxUDPHistory = 65536
+
 type history struct {
+	order      *list.Element
 	last       time.Time
 	suppressed int
 }
@@ -70,7 +74,9 @@ type engine struct {
 	initials     map[initialKey]*initialState
 	o            options
 	write        func(event)
-	udp          map[flow]history
+	udp          map[flow]*history
+	udpOrder     list.List
+	udpLimit     int
 	streams      map[flow]stream
 	pending      map[lookup]query
 	pendingOrder list.List
@@ -84,12 +90,28 @@ func newEngine(o options, w func(event)) *engine {
 		waiting:  make(map[flow]*list.Element),
 		names:    make(map[dnsScope]map[string]time.Time),
 		initials: make(map[initialKey]*initialState),
-		udp:      make(map[flow]history),
+		udp:      make(map[flow]*history),
+		udpLimit: maxUDPHistory,
 		streams:  make(map[flow]stream),
 		pending:  make(map[lookup]query),
 		hosts:    make(map[host]map[string]time.Time),
 	}
 }
+func (p *engine) touchUDP(k flow) *history {
+	if h := p.udp[k]; h != nil {
+		p.udpOrder.MoveToBack(h.order)
+		return h
+	}
+	if len(p.udp) >= p.udpLimit {
+		oldest := p.udpOrder.Front()
+		delete(p.udp, oldest.Value.(flow))
+		p.udpOrder.Remove(oldest)
+	}
+	h := &history{order: p.udpOrder.PushBack(k)}
+	p.udp[k] = h
+	return h
+}
+
 func room[K comparable, V any](m map[K]V, k K, limit int) {
 	if _, ok := m[k]; !ok && len(m) >= limit {
 		for old := range m {
@@ -255,15 +277,13 @@ func (p *engine) consume(w watchEvent, e event) {
 		}
 		if p.o.view == "connections" {
 			key := connectionKey(k)
-			h := p.udp[key]
+			h := p.touchUDP(key)
 			if p.o.selected[categoryUDP] && (!p.o.internet || visible) && (h.last.IsZero() || e.Time.Sub(h.last) >= p.o.idle) {
 				e.Event = "UDP"
 				e.Host = p.connectionHost(k, e)
 				p.startConnection(key, e)
 			}
 			h.last = e.Time
-			room(p.udp, key, 65536)
-			p.udp[key] = h
 			if p.o.selected[categoryUDP] || p.o.selected[categoryQUIC] {
 				p.quic(k, e, data, visible)
 			}
@@ -272,7 +292,7 @@ func (p *engine) consume(w watchEvent, e event) {
 		if p.o.selected[categoryQUIC] {
 			p.quic(k, e, data, visible)
 		}
-		h := p.udp[k]
+		h := p.touchUDP(k)
 		elapsed := e.Time.Sub(h.last)
 		if !h.last.IsZero() && elapsed < p.o.idle {
 			h.suppressed++
@@ -288,8 +308,6 @@ func (p *engine) consume(w watchEvent, e event) {
 			h.suppressed = 0
 		}
 		h.last = e.Time
-		room(p.udp, k, 65536)
-		p.udp[k] = h
 	case tcpSend, tcpReceive:
 		p.consumeTCPStream(k, &w, e, visible)
 	}

@@ -55,3 +55,43 @@ func TestUDPNewSocketSamePeer(t *testing.T) {
 		}
 	}
 }
+
+func TestUDPHistoryEvictsLeastRecentlyObserved(t *testing.T) {
+	for _, view := range []string{"connections", "events"} {
+		t.Run(view, func(t *testing.T) {
+			o, err := parse([]string{"--udp", "--view", view, "--udp-idle", "10s"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows []event
+			p := newEngine(o, func(e event) { rows = append(rows, e) })
+			p.udpLimit = 2
+			peer := netip.MustParseAddr("192.0.2.1")
+			send := func(second int64, port uint16) {
+				p.consume(watchEvent{Kind: udpSend, Socket: 1}, event{
+					Time: time.Unix(100+second, 0), Destination: peer, DestinationPort: port,
+				})
+			}
+			send(0, 1)
+			send(1, 2)
+			send(2, 1) // A suppressed hit makes peer 1 newer than peer 2.
+			send(3, 3)
+			send(4, 1)
+			send(5, 2) // Peer 2 was evicted and must be shown again.
+			send(14, 1)
+			p.finishCapture()
+			want := []uint16{1, 2, 3, 2, 1}
+			if len(rows) != len(want) {
+				t.Fatalf("got %d rows, want %d: %+v", len(rows), len(want), rows)
+			}
+			for i, port := range want {
+				if rows[i].DestinationPort != port {
+					t.Fatalf("row %d: got port %d, want %d", i, rows[i].DestinationPort, port)
+				}
+			}
+			if view == "events" && rows[4].Detail != "last seen 10s ago, 2 suppressed" {
+				t.Errorf("unexpected suppression detail %q", rows[4].Detail)
+			}
+		})
+	}
+}
