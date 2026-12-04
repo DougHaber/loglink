@@ -38,7 +38,7 @@ func TestCaptureTimeAfterSuspend(t *testing.T) {
 }
 
 // Run with LOGLINK_TEST_BPF=1 on a host with tracing privileges.
-func TestTruncatedUDPReceive(t *testing.T) {
+func TestUDPReceiveModes(t *testing.T) {
 	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
 		t.Skip("requires live BPF tracing")
 	}
@@ -57,7 +57,7 @@ func TestTruncatedUDPReceive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer exit.Close()
-	entry, err := link.Kprobe("udp_recvmsg", obj.IoEntry, nil)
+	entry, err := link.Kprobe("udp_recvmsg", obj.UdpRecvEntry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +82,10 @@ func TestTruncatedUDPReceive(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf := make([]byte, len(payload))
+	// A peek would produce a full-length record ahead of the truncated read.
+	if _, _, err := unix.Recvfrom(int(file.Fd()), buf, unix.MSG_PEEK); err != nil {
+		t.Fatal(err)
+	}
 	n, _, err := unix.Recvfrom(int(file.Fd()), buf[:8], unix.MSG_TRUNC)
 	if err != nil || n != len(payload) {
 		t.Fatalf("recvfrom returned %d, %v", n, err)

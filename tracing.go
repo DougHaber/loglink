@@ -83,7 +83,7 @@ func run(ctx context.Context, o options) (runErr error) {
 	}{
 		{"tcp_v4_connect", obj.Connect4Entry, obj.Connected4}, {"tcp_v6_connect", obj.ConnectEntry, obj.Connected},
 		{"inet_csk_accept", nil, obj.Accepted}, {"udp_sendmsg", obj.IoEntry, obj.UdpSent}, {"udpv6_sendmsg", obj.IoEntry, obj.UdpSent},
-		{"udp_recvmsg", obj.IoEntry, obj.UdpReceived}, {"udpv6_recvmsg", obj.IoEntry, obj.UdpReceived},
+		{"udp_recvmsg", obj.UdpRecvEntry, obj.UdpReceived}, {"udpv6_recvmsg", obj.UdpRecvEntry, obj.UdpReceived},
 		{"tcp_sendmsg", obj.IoEntry, obj.TcpSent}, {"tcp_recvmsg", obj.TcpRecvEntry, obj.TcpReceived},
 	} {
 		l, err := link.Kretprobe(p.name, p.exit, nil)

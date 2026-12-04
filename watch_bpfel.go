@@ -59,6 +59,7 @@ const (
 	watchProgUdpOut4       = "udp_out4"
 	watchProgUdpOut6       = "udp_out6"
 	watchProgUdpReceived   = "udp_received"
+	watchProgUdpRecvEntry  = "udp_recv_entry"
 	watchProgUdpSent       = "udp_sent"
 	watchVarCaptureArgv    = "capture_argv"
 	watchVarFollowOnly     = "follow_only"
@@ -122,6 +123,7 @@ type watchProgramSpecs struct {
 	UdpOut4       *ebpf.ProgramSpec `ebpf:"udp_out4"`
 	UdpOut6       *ebpf.ProgramSpec `ebpf:"udp_out6"`
 	UdpReceived   *ebpf.ProgramSpec `ebpf:"udp_received"`
+	UdpRecvEntry  *ebpf.ProgramSpec `ebpf:"udp_recv_entry"`
 	UdpSent       *ebpf.ProgramSpec `ebpf:"udp_sent"`
 }
 
@@ -210,6 +212,7 @@ type watchPrograms struct {
 	UdpOut4       *ebpf.Program `ebpf:"udp_out4"`
 	UdpOut6       *ebpf.Program `ebpf:"udp_out6"`
 	UdpReceived   *ebpf.Program `ebpf:"udp_received"`
+	UdpRecvEntry  *ebpf.Program `ebpf:"udp_recv_entry"`
 	UdpSent       *ebpf.Program `ebpf:"udp_sent"`
 }
 
@@ -230,6 +233,7 @@ func (p *watchPrograms) Close() error {
 		p.UdpOut4,
 		p.UdpOut6,
 		p.UdpReceived,
+		p.UdpRecvEntry,
 		p.UdpSent,
 	)
 }

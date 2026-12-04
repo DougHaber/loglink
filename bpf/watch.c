@@ -263,8 +263,17 @@ SEC("kretprobe") int connected4(void *ctx) {
 }
 SEC("kprobe") int connect_entry(void *ctx) { return enter((void *)REG(di,0), 0, (void *)REG(si,1)); }
 SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)REG(si,1), 0); }
-// Linux tcp_recvmsg takes its input flags in the fourth argument.
+// TCP and UDP recvmsg take their input flags in the fourth argument.
 enum { recv_oob = 0x01, recv_peek = 0x02, recv_trunc = 0x20, recv_errqueue = 0x2000 };
+SEC("kprobe") int udp_recv_entry(void *ctx) {
+    if (REG(cx,3) & (recv_peek | recv_errqueue)) {
+        __u64 id = bpf_get_current_pid_tgid();
+        bpf_map_delete_elem(&pending, &id);
+        return 0;
+    }
+    // UDP MSG_TRUNC still copies the datagram prefix that fits in the buffer.
+    return enter((void *)REG(di,0), (void *)REG(si,1), 0);
+}
 SEC("kprobe") int tcp_recv_entry(void *ctx) {
     unsigned int flags = REG(cx,3);
     // These reads do not consume bytes from the normal TCP stream.
