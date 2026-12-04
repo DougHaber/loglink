@@ -99,16 +99,35 @@ func room[K comparable, V any](m map[K]V, k K, limit int) {
 	}
 }
 
-var reserved = []netip.Prefix{}
+// IANA IPv4 and IPv6 Special-Purpose Address Registries. Specific exceptions
+// take precedence over their parent allocations. Transition prefixes with
+// conditional reachability (Teredo and 6to4) can carry Internet traffic.
+var publicExceptions = parsePrefixes(`192.0.0.9/32 192.0.0.10/32
+	2001::/32 2001:1::1/128 2001:1::2/128 2001:1::3/128
+	2001:3::/32 2001:4:112::/48 2001:20::/28 2001:30::/28`)
 
-func init() {
-	for _, s := range strings.Fields("0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4 2001:db8::/32 100::/64 2001:2::/48") {
-		reserved = append(reserved, netip.MustParsePrefix(s))
+var reserved = parsePrefixes(`0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24
+	192.88.99.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4
+	::/96 64:ff9b:1::/48 100::/64 100:0:0:1::/64 2001::/23 2001:db8::/32
+	3fff::/20 5f00::/16 fec0::/10`)
+
+func parsePrefixes(text string) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, s := range strings.Fields(text) {
+		prefixes = append(prefixes, netip.MustParsePrefix(s))
 	}
+	return prefixes
 }
+
 func public(ip netip.Addr) bool {
+	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return false
+	}
+	for _, p := range publicExceptions {
+		if p.Contains(ip) {
+			return true
+		}
 	}
 	for _, p := range reserved {
 		if p.Contains(ip) {

@@ -539,3 +539,20 @@ func TestDNSPendingLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicSpecialPurposePeers(t *testing.T) {
+	for _, tc := range []struct {
+		ip   string
+		want bool
+	}{
+		{"192.0.0.8", false}, {"192.0.0.9", true}, {"192.0.0.10", true}, {"192.0.0.11", false},
+		{"::ffff:192.0.0.9", true}, {"::ffff:192.0.0.8", false},
+		{"2001:1::3", true}, {"2001:1::4", false}, {"2001:3::123", true}, {"2001:2::123", false},
+		{"64:ff9b::1", true}, {"64:ff9b:1::1", false}, {"3fff:fff::1", false}, {"3fff:1000::1", true},
+		{"100:0:0:1::1", false}, {"5f00::1", false},
+	} {
+		if got := public(netip.MustParseAddr(tc.ip)); got != tc.want {
+			t.Errorf("public(%s) = %t, want %t", tc.ip, got, tc.want)
+		}
+	}
+}
