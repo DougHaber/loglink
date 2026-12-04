@@ -472,3 +472,24 @@ func TestProbeLinksCleanup(t *testing.T) {
 		t.Fatalf("detach order = %s", got)
 	}
 }
+
+func TestReturnMissReporting(t *testing.T) {
+	var count uint64 = 3
+	links := probeLinks{misses: []returnMissCounter{
+		{name: "udp_recvmsg", read: func() (uint64, error) { return count, nil }},
+		{name: "recv", read: func() (uint64, error) { return 0, errors.New("unsupported") }},
+	}}
+	var out bytes.Buffer
+	if links.reportMisses(&out) || !strings.Contains(out.String(), "missed 3 udp_recvmsg") || !strings.Contains(out.String(), "cannot monitor missed recv") {
+		t.Fatal(out.String())
+	}
+	out.Reset()
+	if links.reportMisses(&out) || out.Len() != 0 {
+		t.Fatal(out.String())
+	}
+	count++
+	links.misses[0].name = "tcp_recvmsg"
+	if !links.reportMisses(&out) || !strings.Contains(out.String(), "missed 1 tcp_recvmsg") {
+		t.Fatal(out.String())
+	}
+}

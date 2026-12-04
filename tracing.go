@@ -41,6 +41,50 @@ func captureEpoch(now time.Time, uptime time.Duration) time.Time {
 
 type probeLinks struct {
 	entries, returns []link.Link
+	misses           []returnMissCounter
+}
+
+// The kernel counts missed kretprobe invocations before the BPF program runs.
+type returnMissCounter struct {
+	name string
+	read func() (uint64, error)
+	last uint64
+}
+
+func readReturnMisses(l link.Link) (uint64, error) {
+	info, err := l.Info()
+	if err != nil {
+		return 0, err
+	}
+	perf := info.PerfEvent()
+	if perf == nil || perf.Kprobe() == nil {
+		return 0, errors.New("kernel did not expose kprobe counters")
+	}
+	return perf.Kprobe().Missed, nil
+}
+
+func (links *probeLinks) reportMisses(w io.Writer) bool {
+	tcpStreamGap := false
+	for i := range links.misses {
+		counter := &links.misses[i]
+		if counter.read == nil {
+			continue
+		}
+		count, err := counter.read()
+		if err != nil {
+			fmt.Fprintf(w, "cannot monitor missed %s return probes: %v\n", counter.name, err)
+			counter.read = nil
+			continue
+		}
+		if count > counter.last {
+			fmt.Fprintf(w, "kernel missed %d %s return probes; capture may be incomplete\n", count-counter.last, counter.name)
+			if counter.name == "tcp_sendmsg" || counter.name == "tcp_recvmsg" {
+				tcpStreamGap = true
+			}
+		}
+		counter.last = count
+	}
+	return tcpStreamGap
 }
 
 // Detach entries first so they cannot start new observations during shutdown.
@@ -71,6 +115,8 @@ func (links *probeLinks) attachNetwork(obj *watchObjects) error {
 			return fmt.Errorf("attach %s return: %w", p.name, err)
 		}
 		links.returns = append(links.returns, l)
+		ret := l
+		links.misses = append(links.misses, returnMissCounter{name: p.name, read: func() (uint64, error) { return readReturnMisses(ret) }})
 		if p.entry != nil {
 			l, err := link.Kprobe(p.name, p.entry, nil)
 			if err != nil {
@@ -337,6 +383,9 @@ func run(ctx context.Context, o options) (runErr error) {
 					}
 				}
 			}
+			if links.reportMisses(os.Stderr) {
+				clear(engine.streams)
+			}
 			if err := reportDrops(); err != nil {
 				return err
 			}
@@ -370,6 +419,9 @@ func run(ctx context.Context, o options) (runErr error) {
 		if err := consume(record); err != nil {
 			return err
 		}
+	}
+	if links.reportMisses(os.Stderr) {
+		clear(engine.streams)
 	}
 	if err := links.close(); err != nil {
 		return err
