@@ -2,6 +2,8 @@
 
 loglink is a tool for monitoring network connections and identifying the processes that open or accept them. It uses eBPF on Linux and can also show DNS queries and server names from TLS handshakes (SNI).
 
+![Colored loglink output showing curl resolving example.com, connecting to port 443, and sending example.com as TLS SNI.](docs/images/curl-events.png)
+
 ## Build and run
 
 Build on Linux with Go 1.26.11 or later. You can also install the command with `go install .`.
