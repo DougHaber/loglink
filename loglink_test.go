@@ -505,3 +505,37 @@ func TestDelimitedControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSPendingLimit(t *testing.T) {
+	m := dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("example.org."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	for _, mode := range []string{"summary", "split"} {
+		t.Run(mode, func(t *testing.T) {
+			o, err := parse([]string{"-d", "--dns-mode", mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []event
+			p := newEngine(o, func(e event) { got = append(got, e) })
+			e := event{Time: time.Unix(100, 0), Destination: netip.MustParseAddr("10.0.0.1"), DestinationPort: 53}
+			for i := 0; i <= maxPendingDNS; i++ {
+				m.ID = uint16(i)
+				data, err := m.Pack()
+				if err != nil {
+					t.Fatal(err)
+				}
+				e.PID = uint32(i + 1)
+				p.consume(capturedPayload(udpSend, data), e)
+			}
+			if len(p.pending) != maxPendingDNS || p.pendingOrder.Len() != maxPendingDNS {
+				t.Fatal("pending limit not enforced")
+			}
+			if mode == "summary" && (len(got) != 1 || got[0].PID != 1 || !strings.Contains(got[0].Detail, "tracking limit")) {
+				t.Fatal("missing capacity summary for oldest query")
+			}
+			p.finishCapture()
+			if len(got) != maxPendingDNS+1 || p.pendingOrder.Len() != 0 {
+				t.Fatalf("finished with %d rows and %d pending", len(got), p.pendingOrder.Len())
+			}
+		})
+	}
+}

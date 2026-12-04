@@ -45,7 +45,11 @@ type lookup struct {
 	question       dnsmessage.Question
 	tcp            bool
 }
+
+const maxPendingDNS = 16384
+
 type query struct {
+	order  *list.Element
 	e      event
 	public bool
 }
@@ -59,17 +63,18 @@ type stream struct {
 	last time.Time
 }
 type engine struct {
-	nextExpiry time.Time
-	queue      list.List
-	waiting    map[flow]*list.Element
-	names      map[dnsScope]map[string]time.Time
-	initials   map[initialKey]*initialState
-	o          options
-	write      func(event)
-	udp        map[flow]history
-	streams    map[flow]stream
-	pending    map[lookup]query
-	hosts      map[host]map[string]time.Time
+	nextExpiry   time.Time
+	queue        list.List
+	waiting      map[flow]*list.Element
+	names        map[dnsScope]map[string]time.Time
+	initials     map[initialKey]*initialState
+	o            options
+	write        func(event)
+	udp          map[flow]history
+	streams      map[flow]stream
+	pending      map[lookup]query
+	pendingOrder list.List
+	hosts        map[host]map[string]time.Time
 }
 
 func newEngine(o options, w func(event)) *engine {
@@ -165,6 +170,7 @@ func (p *engine) flushDNS(now time.Time) {
 			}
 			p.show(q.e, 2, q.public)
 		}
+		p.pendingOrder.Remove(q.order)
 		delete(p.pending, k)
 	}
 }
@@ -381,8 +387,24 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 	name := strings.TrimSuffix(q.Name.String(), ".")
 	e.Detail = strings.TrimPrefix(q.Type.String(), "Type") + " " + name
 	if !m.Response {
-		room(p.pending, key, 16384)
-		p.pending[key] = query{e, visible}
+		prior, exists := p.pending[key]
+		if exists {
+			p.pendingOrder.MoveToBack(prior.order)
+		} else {
+			if len(p.pending) == maxPendingDNS {
+				oldest := p.pendingOrder.Front()
+				oldKey := oldest.Value.(lookup)
+				old := p.pending[oldKey]
+				if p.o.dns == "summary" {
+					old.e.Detail += " (reply tracking limit reached)"
+					p.show(old.e, 2, old.public)
+				}
+				delete(p.pending, oldKey)
+				p.pendingOrder.Remove(oldest)
+			}
+			prior.order = p.pendingOrder.PushBack(key)
+		}
+		p.pending[key] = query{order: prior.order, e: e, public: visible}
 		if p.o.dns == "split" {
 			e.Event = "DNS_QUERY"
 			p.show(e, 2, visible)
@@ -390,7 +412,10 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 		return true
 	}
 	prior, matched := p.pending[key]
-	delete(p.pending, key)
+	if matched {
+		p.pendingOrder.Remove(prior.order)
+		delete(p.pending, key)
+	}
 	var owners map[string]uint32
 	if matched && m.RCode == dnsmessage.RCodeSuccess && q.Class == dnsmessage.ClassINET {
 		owners = answerOwners(q, m.Answers)
