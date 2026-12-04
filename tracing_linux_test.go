@@ -120,7 +120,7 @@ func TestFollowWorkerExec(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	err = run(ctx, o)
-	if ctx.Err() != nil || commandExit(err) != 7 {
+	if ctx.Err() != nil || commandExit(err, os.Stderr) != 7 {
 		t.Fatalf("follow returned %v (context %v)", err, ctx.Err())
 	}
 	data, err := os.ReadFile(path)

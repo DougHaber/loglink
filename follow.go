@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -142,7 +143,7 @@ func taskMapEmpty(tasks *ebpf.Map) (bool, error) {
 	return false, err
 }
 
-func commandExit(err error) int {
+func commandExit(err error, stderr io.Writer) int {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		status := exit.Sys().(syscall.WaitStatus)
@@ -151,5 +152,6 @@ func commandExit(err error) int {
 		}
 		return exit.ExitCode()
 	}
+	fmt.Fprintln(stderr, err)
 	return 1
 }

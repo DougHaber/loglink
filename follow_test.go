@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -52,8 +53,12 @@ func TestCommandGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code := commandExit(<-done); code != 7 {
-		t.Fatal(code)
+	var stderr bytes.Buffer
+	if code := commandExit(<-done, &stderr); code != 7 || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if code := commandExit(reject, &stderr); code != 1 || stderr.String() != "registration failed\n" {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != args[5] {
