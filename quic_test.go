@@ -81,3 +81,23 @@ func TestConnectionQUICAndReply(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestQUICALPNDoesNotSupplyHostname(t *testing.T) {
+	o, err := parse([]string{"-uq", "--app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []event
+	p := newEngine(o, func(e event) { got = append(got, e) })
+	peer := netip.MustParseAddrPort("192.0.2.1:443")
+	k := flow{peer: peer, kind: udpSend}
+	now := time.Now()
+	e := event{Time: now, Event: "UDP", Host: "≈example.org"}
+	p.startConnection(k, e)
+	p.hosts[host{ip: peer.Addr()}] = map[string]time.Time{"example.org": now.Add(time.Minute)}
+	p.reportQUIC(k, e, true, "v1", quicClientHello{protocols: []string{"h3 sni=other.example"}})
+	if len(got) != 2 || got[0].Host != "≈example.org" || got[0].App != "QUIC" ||
+		got[1].Detail != `v1 alpn=h3\x20sni=other.example dns≈example.org` {
+		t.Fatalf("unexpected connection or QUIC detail: %+v", got)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"time"
 
@@ -170,25 +171,12 @@ func (p *engine) quic(f flow, e event, packet []byte, visible bool) {
 		if s.contiguous >= 4 && s.data[0] == 1 {
 			n := 4 + int(s.data[1])<<16 + int(s.data[2])<<8 + int(s.data[3])
 			if n <= s.contiguous {
-				detail, ok := quicHello(s.data[4:n])
+				hello, ok := quicHello(s.data[4:n])
 				if ok {
 					s.done = true
 					s.data = nil
 					s.seen = nil
-					e.Event = "QUIC"
-					e.Detail = strings.TrimSpace(label + " " + detail)
-					if !strings.Contains(detail, "sni=") {
-						e.Detail = strings.TrimSpace(e.Detail + " " + p.hint(f.ns, f.peer.Addr(), e.Time))
-					}
-					name := ""
-					for _, part := range strings.Fields(detail) {
-						if strings.HasPrefix(part, "sni=") || strings.HasPrefix(part, "outer-sni=") {
-							name = strings.TrimPrefix(part, "sni=")
-							break
-						}
-					}
-					p.observe(f, e, "QUIC", name)
-					p.show(e, categoryQUIC, visible)
+					p.reportQUIC(f, e, visible, label, hello)
 					return
 				}
 			}
@@ -253,59 +241,96 @@ func (s *initialState) frames(w wire) {
 		}
 	}
 }
-func quicHello(body cryptobyte.String) (string, bool) {
+
+type quicClientHello struct {
+	host      string
+	outer     bool
+	protocols []string
+}
+
+// Keep opaque handshake bytes within one field and ALPN list item.
+func quicFieldValue(value string) string {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c <= ' ' || c >= 0x7f || c == ',' || c == '\\' {
+			fmt.Fprintf(&b, "\\x%02x", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func (p *engine) reportQUIC(f flow, e event, visible bool, version string, hello quicClientHello) {
+	fields := []string{version}
+	name := quicFieldValue(hello.host)
+	if name != "" {
+		if hello.outer {
+			name = "outer-sni=" + name
+			fields = append(fields, name)
+		} else {
+			fields = append(fields, "sni="+name)
+		}
+	}
+	if len(hello.protocols) > 0 {
+		protocols := make([]string, len(hello.protocols))
+		for i, protocol := range hello.protocols {
+			protocols[i] = quicFieldValue(protocol)
+		}
+		fields = append(fields, "alpn="+strings.Join(protocols, ","))
+	}
+	if name == "" {
+		if hint := p.hint(f.ns, f.peer.Addr(), e.Time); hint != "" {
+			fields = append(fields, hint)
+		}
+	}
+	e.Event = "QUIC"
+	e.Detail = strings.Join(fields, " ")
+	p.observe(f, e, "QUIC", name)
+	p.show(e, categoryQUIC, visible)
+}
+
+func quicHello(body cryptobyte.String) (quicClientHello, bool) {
+	var hello quicClientHello
 	var tmp, ext cryptobyte.String
 	if !body.Skip(34) || !body.ReadUint8LengthPrefixed(&tmp) || !body.ReadUint16LengthPrefixed(&tmp) ||
 		!body.ReadUint8LengthPrefixed(&tmp) || !body.ReadUint16LengthPrefixed(&ext) || !body.Empty() {
-		return "", false
+		return quicClientHello{}, false
 	}
-	var host string
-	var protocols []string
-	outer := false
 	for !ext.Empty() {
 		var typ uint16
 		var data, list cryptobyte.String
 		if !ext.ReadUint16(&typ) || !ext.ReadUint16LengthPrefixed(&data) {
-			return "", false
+			return quicClientHello{}, false
 		}
 		switch typ {
 		case 0:
 			if !data.ReadUint16LengthPrefixed(&list) || !data.Empty() {
-				return "", false
+				return quicClientHello{}, false
 			}
 			for !list.Empty() {
 				var kind uint8
 				if !list.ReadUint8(&kind) || !list.ReadUint16LengthPrefixed(&tmp) {
-					return "", false
+					return quicClientHello{}, false
 				}
 				if kind == 0 {
-					host = string(tmp)
+					hello.host = string(tmp)
 				}
 			}
 		case 16:
 			if !data.ReadUint16LengthPrefixed(&list) || !data.Empty() {
-				return "", false
+				return quicClientHello{}, false
 			}
 			for !list.Empty() {
 				if !list.ReadUint8LengthPrefixed(&tmp) || tmp.Empty() {
-					return "", false
+					return quicClientHello{}, false
 				}
-				protocols = append(protocols, string(tmp))
+				hello.protocols = append(hello.protocols, string(tmp))
 			}
 		case 0xfe0d:
-			outer = true
+			hello.outer = true
 		}
 	}
-	var fields []string
-	if host != "" {
-		name := "sni="
-		if outer {
-			name = "outer-sni="
-		}
-		fields = append(fields, name+host)
-	}
-	if len(protocols) > 0 {
-		fields = append(fields, "alpn="+strings.Join(protocols, ","))
-	}
-	return strings.Join(fields, " "), true
+	return hello, true
 }
