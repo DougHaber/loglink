@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,7 +75,17 @@ func parse(args []string) (options, error) {
 	f.StringVarP(&o.process, "process", "P", "", "show only network activity from processes with this exact kernel `name`")
 	f.StringVarP(&owner, "user", "U", "", "show this username or numeric UID")
 	for i, k := range categories {
-		f.BoolVarP(&o.selected[i], k, string("tudTHq"[i]), false, "show "+k+" events")
+		f.BoolFuncP(k, string("tudTHq"[i]), "show "+k+" events", func(value string) error {
+			enabled, err := strconv.ParseBool(value)
+			if err != nil {
+				return err
+			}
+			if !enabled {
+				return fmt.Errorf("--%s selects a category and cannot be false", k)
+			}
+			o.selected[i] = true
+			return nil
+		})
 	}
 	f.StringVarP(&o.view, "view", "V", "connections", "connections or events")
 	f.BoolVarP(&o.app, "app", "a", false, "include observed application protocol in connection rows")

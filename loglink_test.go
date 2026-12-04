@@ -28,6 +28,7 @@ func TestSelectors(t *testing.T) {
 		{[]string{"-T"}, [6]bool{3: true}},
 		{[]string{"-H"}, [6]bool{4: true}},
 		{[]string{"-q"}, [6]bool{5: true}},
+		{[]string{"--tcp=true", "-t", "--dns=1"}, [6]bool{0: true, 2: true}},
 		{[]string{"-tdt"}, [6]bool{0: true, 2: true}},
 		{[]string{"--dns", "--tcp"}, [6]bool{0: true, 2: true}},
 	} {
@@ -42,6 +43,18 @@ func TestSelectors(t *testing.T) {
 		}
 	}
 }
+func TestRejectFalseSelectors(t *testing.T) {
+	for _, args := range [][]string{
+		{"--tcp=false"}, {"--view", "events", "--tcp=false"},
+		{"-u=0"}, {"--tcp", "--tcp=false"}, {"--tcp=false", "--tcp"},
+		{"-td", "--dns=false"}, {"--quic=invalid"},
+	} {
+		if _, err := parse(args); err == nil {
+			t.Errorf("parse(%v) succeeded", args)
+		}
+	}
+}
+
 func TestLiteralTestSwitch(t *testing.T) {
 	for _, args := range [][]string{{"--process", "-test.example"}, {"-tP", "-test.example"}, {"--", "program", "-test.example"}} {
 		if _, err := parse(args); err != nil {
