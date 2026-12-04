@@ -130,7 +130,7 @@ static __always_inline int emit(struct state *s, int kind, long result) {
         if (count) __sync_fetch_and_add(count, 1);
         return 0;
     }
-    e->time = bpf_ktime_get_ns();
+    e->time = bpf_ktime_get_boot_ns();
     e->socket = (__u64)sk;
     if (kind == 3 || kind == 4) {
         // The sockfs inode belongs to the socket lifetime, including across dup/fork.

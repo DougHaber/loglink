@@ -22,6 +22,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestCaptureTimeAfterSuspend(t *testing.T) {
+	start := time.Now()
+	uptime := 3 * time.Hour
+	elapsed := time.Hour + time.Second // one hour asleep, one second awake
+	captured := captureEpoch(start, uptime).Add(uptime + elapsed)
+	resumed := start.Round(0).Add(elapsed)
+	if captured != resumed {
+		t.Fatalf("capture time %v, want wall time %v", captured, resumed)
+	}
+	if until := captured.Add(enrichmentWindow).Sub(resumed); until != enrichmentWindow {
+		t.Fatalf("enrichment window after resume = %v", until)
+	}
+}
+
 // Run with LOGLINK_TEST_BPF=1 on a host with tracing privileges.
 func TestTruncatedUDPReceive(t *testing.T) {
 	if os.Getenv("LOGLINK_TEST_BPF") != "1" {

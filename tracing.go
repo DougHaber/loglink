@@ -33,6 +33,12 @@ func probeLoadError(err error) error {
 	return fmt.Errorf("loglink: could not load network tracing probes: %w", err)
 }
 
+// Probe timestamps include suspend time. Drop Go's suspend-excluding monotonic
+// reading so comparisons with wall-clock deadlines use the same timeline.
+func captureEpoch(now time.Time, uptime time.Duration) time.Time {
+	return now.Round(0).Add(-uptime)
+}
+
 func run(ctx context.Context, o options) (runErr error) {
 	var obj watchObjects
 	spec, err := loadWatch()
@@ -100,11 +106,11 @@ func run(ctx context.Context, o options) (runErr error) {
 		}
 		defer l.Close()
 	}
-	var mono unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &mono); err != nil {
+	var uptime unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &uptime); err != nil {
 		return err
 	}
-	base := time.Now().Add(-time.Duration(mono.Nano()))
+	base := captureEpoch(time.Now(), time.Duration(uptime.Nano()))
 	destination := os.Stdout
 	if o.outputFile != "" {
 		destination, err = os.OpenFile(o.outputFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
