@@ -20,7 +20,7 @@ struct iov_iter {
     unsigned char iter_type;
     unsigned long iov_offset, count;
     void *ubuf;
-    const struct iovec *__iov;
+    const struct iovec *__iov, *iov;
 } CORE;
 enum iter_type { ITER_UBUF, ITER_IOVEC };
 struct msghdr { void *msg_name; struct iov_iter msg_iter; } CORE;
@@ -100,7 +100,11 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
             s.buf = BPF_CORE_READ(msg, msg_iter.ubuf) + off;
             s.avail = count;
         } else if (type == bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
-            const struct iovec *iov = BPF_CORE_READ(msg, msg_iter.__iov);
+            const struct iovec *iov;
+            if (bpf_core_field_exists(msg->msg_iter.__iov))
+                iov = BPF_CORE_READ(msg, msg_iter.__iov);
+            else
+                iov = BPF_CORE_READ(msg, msg_iter.iov);
             s.buf = BPF_CORE_READ(iov, iov_base) + off;
             unsigned long len = BPF_CORE_READ(iov, iov_len);
             s.avail = len > off ? len - off : 0;
