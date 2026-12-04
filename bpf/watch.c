@@ -212,7 +212,7 @@ static __always_inline int leave(int kind, long result) {
     return 0;
 }
 // CO-RE register access for x86-64 and arm64.
-struct pt_regs___x { unsigned long di, si, ax; } CORE;
+struct pt_regs___x { unsigned long di, si, ax, cx; } CORE;
 struct pt_regs___a { unsigned long regs[31]; } CORE;
 #define REG(x,a) (bpf_core_field_exists(((struct pt_regs___x *)ctx)->di) ? \
     BPF_CORE_READ((struct pt_regs___x *)ctx,x) : BPF_CORE_READ((struct pt_regs___a *)ctx,regs[a]))
@@ -263,6 +263,20 @@ SEC("kretprobe") int connected4(void *ctx) {
 }
 SEC("kprobe") int connect_entry(void *ctx) { return enter((void *)REG(di,0), 0, (void *)REG(si,1)); }
 SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)REG(si,1), 0); }
+// Linux tcp_recvmsg takes its input flags in the fourth argument.
+enum { recv_oob = 0x01, recv_peek = 0x02, recv_trunc = 0x20, recv_errqueue = 0x2000 };
+SEC("kprobe") int tcp_recv_entry(void *ctx) {
+    unsigned int flags = REG(cx,3);
+    // These reads do not consume bytes from the normal TCP stream.
+    if (flags & (recv_peek | recv_oob | recv_errqueue)) {
+        __u64 id = bpf_get_current_pid_tgid();
+        bpf_map_delete_elem(&pending, &id);
+        return 0;
+    }
+    // MSG_TRUNC consumes bytes without copying them into the caller's buffer.
+    struct msghdr *msg = flags & recv_trunc ? 0 : (void *)REG(si,1);
+    return enter((void *)REG(di,0), msg, 0);
+}
 SEC("kretprobe") int accepted(void *ctx) { struct state s = {.sk=(void *)REG(ax,0)}; return emit(&s,2,0); }
 #define EXIT(fn,kind) SEC("kretprobe") int fn(void *ctx) { return leave(kind,(int)REG(ax,0)); }
 EXIT(connected,1)

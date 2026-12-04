@@ -294,3 +294,50 @@ time.sleep(30)`
 		t.Fatalf("child %d still exists after collector failure: %v", pid, err)
 	}
 }
+
+func TestTCPReceiveModes(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	// Send from outside the followed process so every HTTP row comes from recv.
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	const request = "GET /normal HTTP/1.1\r\nHost: example.org\r\n\r\n"
+	const stale = "GET /stale HTTP/1.1\r\nHost: example.org\r\n\r\n"
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			defer conn.Close()
+			fmt.Fprint(conn, strings.Repeat("x", len(stale)), request)
+		}
+	}()
+	script := `import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+buf = bytearray(sys.argv[2].encode())
+assert s.recv_into(buf, len(buf), socket.MSG_TRUNC | socket.MSG_WAITALL) == len(buf)
+expected = sys.argv[3].encode()
+for flags in (socket.MSG_PEEK, 0):
+    assert s.recv(len(expected), flags | socket.MSG_WAITALL) == expected`
+	output := filepath.Join(t.TempDir(), "events")
+	o, err := parse([]string{"-H", "-o", "json", "-O", output, "--", "python3", "-c", script,
+		fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), stale, request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := run(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row event
+	if err := json.Unmarshal(data, &row); err != nil || row.Event != "HTTP" || row.Detail != "GET example.org/normal" {
+		t.Fatalf("expected exactly one ordinary receive, got %q (%v)", data, err)
+	}
+}

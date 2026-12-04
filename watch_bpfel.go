@@ -53,6 +53,7 @@ const (
 	watchProgFollowFork    = "follow_fork"
 	watchProgIoEntry       = "io_entry"
 	watchProgTcpReceived   = "tcp_received"
+	watchProgTcpRecvEntry  = "tcp_recv_entry"
 	watchProgTcpSent       = "tcp_sent"
 	watchProgUdpIn         = "udp_in"
 	watchProgUdpOut4       = "udp_out4"
@@ -115,6 +116,7 @@ type watchProgramSpecs struct {
 	FollowFork    *ebpf.ProgramSpec `ebpf:"follow_fork"`
 	IoEntry       *ebpf.ProgramSpec `ebpf:"io_entry"`
 	TcpReceived   *ebpf.ProgramSpec `ebpf:"tcp_received"`
+	TcpRecvEntry  *ebpf.ProgramSpec `ebpf:"tcp_recv_entry"`
 	TcpSent       *ebpf.ProgramSpec `ebpf:"tcp_sent"`
 	UdpIn         *ebpf.ProgramSpec `ebpf:"udp_in"`
 	UdpOut4       *ebpf.ProgramSpec `ebpf:"udp_out4"`
@@ -202,6 +204,7 @@ type watchPrograms struct {
 	FollowFork    *ebpf.Program `ebpf:"follow_fork"`
 	IoEntry       *ebpf.Program `ebpf:"io_entry"`
 	TcpReceived   *ebpf.Program `ebpf:"tcp_received"`
+	TcpRecvEntry  *ebpf.Program `ebpf:"tcp_recv_entry"`
 	TcpSent       *ebpf.Program `ebpf:"tcp_sent"`
 	UdpIn         *ebpf.Program `ebpf:"udp_in"`
 	UdpOut4       *ebpf.Program `ebpf:"udp_out4"`
@@ -221,6 +224,7 @@ func (p *watchPrograms) Close() error {
 		p.FollowFork,
 		p.IoEntry,
 		p.TcpReceived,
+		p.TcpRecvEntry,
 		p.TcpSent,
 		p.UdpIn,
 		p.UdpOut4,
