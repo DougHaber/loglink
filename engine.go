@@ -418,17 +418,27 @@ func (p *engine) consumeTCPStream(k flow, w *watchEvent, e event, visible bool) 
 	}
 }
 
+// DNS compares ASCII letters case-insensitively. Other label bytes are opaque.
+func canonicalDNSName(n dnsmessage.Name) dnsmessage.Name {
+	for i, b := range n.Data[:n.Length] {
+		if b >= 'A' && b <= 'Z' {
+			n.Data[i] = b + ('a' - 'A')
+		}
+	}
+	return n
+}
+
 // Return the reachable answer owners and the shortest alias TTL on each path.
 // Answers can arrive in any order. A repeated owner ends a malformed cycle.
 func answerOwners(q dnsmessage.Question, answers []dnsmessage.Resource) map[string]uint32 {
 	aliases := make(map[string]dnsmessage.Resource)
 	for _, r := range answers {
 		if _, ok := r.Body.(*dnsmessage.CNAMEResource); ok && r.Header.Class == q.Class {
-			aliases[strings.ToLower(r.Header.Name.String())] = r
+			aliases[canonicalDNSName(r.Header.Name).String()] = r
 		}
 	}
 	owners := make(map[string]uint32)
-	owner := strings.ToLower(q.Name.String())
+	owner := canonicalDNSName(q.Name).String()
 	ttl := ^uint32(0)
 	for {
 		if _, seen := owners[owner]; seen {
@@ -440,7 +450,7 @@ func answerOwners(q dnsmessage.Question, answers []dnsmessage.Resource) map[stri
 			break
 		}
 		ttl = min(ttl, alias.Header.TTL)
-		owner = strings.ToLower(alias.Body.(*dnsmessage.CNAMEResource).CNAME.String())
+		owner = canonicalDNSName(alias.Body.(*dnsmessage.CNAMEResource).CNAME).String()
 	}
 	return owners
 }
@@ -457,6 +467,7 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 		client, server = server, client
 	}
 	key := lookup{w.Socket, w.Ns, client, server, m.ID, q, tcp}
+	key.question.Name = canonicalDNSName(q.Name)
 	e.Event = "DNS"
 	name := strings.TrimSuffix(q.Name.String(), ".")
 	e.Detail = strings.TrimPrefix(q.Type.String(), "Type") + " " + name
@@ -509,15 +520,17 @@ func (p *engine) dns(w watchEvent, e event, data []byte, visible, tcp bool) bool
 			continue
 		}
 		answers = append(answers, ip.String())
-		ttl := min(r.Header.TTL, owners[strings.ToLower(r.Header.Name.String())])
+		owner := canonicalDNSName(r.Header.Name).String()
+		ttl := min(r.Header.TTL, owners[owner])
 		if r.Header.Class == q.Class && ttl > 0 {
-			p.remember(w.Ns, prior.e.PID, ip, name, e.Time.Add(time.Duration(ttl)*time.Second))
+			hint := strings.TrimSuffix(key.question.Name.String(), ".")
+			p.remember(w.Ns, prior.e.PID, ip, hint, e.Time.Add(time.Duration(ttl)*time.Second))
 			h := host{w.Ns, ip}
 			room(p.hosts, h, 16384)
 			if p.hosts[h] == nil {
 				p.hosts[h] = map[string]time.Time{}
 			}
-			for _, n := range []string{name, strings.TrimSuffix(r.Header.Name.String(), ".")} {
+			for _, n := range []string{hint, strings.TrimSuffix(owner, ".")} {
 				room(p.hosts[h], n, 32)
 				p.hosts[h][n] = e.Time.Add(time.Duration(ttl) * time.Second)
 			}

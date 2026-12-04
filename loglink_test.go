@@ -556,3 +556,45 @@ func TestPublicSpecialPurposePeers(t *testing.T) {
 		}
 	}
 }
+
+func TestDNSCaseInsensitiveCorrelation(t *testing.T) {
+	for _, transport := range []string{"udp", "tcp"} {
+		t.Run(transport, func(t *testing.T) {
+			o, _ := parse([]string{"-d"})
+			var rows []event
+			p := newEngine(o, func(e event) { rows = append(rows, e) })
+			ip := netip.MustParseAddr("192.0.2.9")
+			client := event{Time: time.Unix(100, 0), PID: 42, Source: netip.MustParseAddr("127.0.0.1"), SourcePort: 1234, Destination: netip.MustParseAddr("127.0.0.2"), DestinationPort: 53}
+			server := client
+			server.Source, server.Destination = client.Destination, client.Source
+			server.SourcePort, server.DestinationPort = 53, 1234
+			server.Time = client.Time.Add(time.Millisecond)
+			for _, pair := range [][2]string{{"Example.org.", "EXAMPLE.Org."}, {"EXample.ORG.", "example.org."}} {
+				q := dnsmessage.Question{Name: dnsmessage.MustNewName(pair[0]), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
+				m := dnsmessage.Message{Questions: []dnsmessage.Question{q}}
+				for _, e := range []event{client, server} {
+					if e.SourcePort == 53 {
+						m.Response = true
+						m.Questions[0].Name = dnsmessage.MustNewName(pair[1])
+						m.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: q.Class, TTL: 60}, Body: &dnsmessage.AResource{A: ip.As4()}}}
+					}
+					data, err := m.Pack()
+					if err != nil {
+						t.Fatal(err)
+					}
+					p.dns(watchEvent{}, e, data, true, transport == "tcp")
+				}
+			}
+			p.finishCapture()
+			if len(rows) != 2 || rows[0].Time != client.Time || !strings.Contains(rows[0].Detail, "(1ms)") {
+				t.Fatalf("summaries: %+v", rows)
+			}
+			if got := p.connectionHost(flow{peer: netip.AddrPortFrom(ip, 443)}, client); got != "≈example.org" {
+				t.Fatal(got)
+			}
+			if got := p.hint(0, ip, server.Time); got != "dns≈example.org" {
+				t.Fatal(got)
+			}
+		})
+	}
+}
