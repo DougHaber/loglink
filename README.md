@@ -55,7 +55,7 @@ Use `--view events` to show all supported event categories. The default DNS summ
 
 New capture files are private to their owner. Overwriting an existing file preserves its permissions.
 
-JSON output includes process arguments and the observed application protocol when available. Keep this in mind when sharing a capture, since command arguments can contain credentials.
+Review captures before sharing them. JSON output includes process arguments and the observed application protocol when available. Command arguments can contain credentials. In any output mode, HTTP event details include the request URI. Its path or query string can expose access tokens or signed URL parameters.
 
 ## Development
 
