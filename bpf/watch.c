@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Dual BSD/GPL
+// SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0-only
 #include <linux/bpf.h>
 #include <linux/ptrace.h>
 #include <linux/in.h>

@@ -72,4 +72,10 @@ I named loglink by flipping the name of [LinkLog](https://github.com/DougHaber/L
 
 ## License
 
-[BSD 3-Clause](LICENSE)
+Loglink’s Go code uses the [BSD 3-Clause license](LICENSE). The eBPF probe
+is available under either [BSD 3-Clause](LICENSE) or
+[GPL version 2 only](LICENSES/GPL-2.0-only.txt), at your option.
+
+[Third-party notices](THIRD_PARTY_NOTICES) credit the dependencies and include
+their license texts for binary distributions. The [QUIC test vector notice](testdata/NOTICE)
+credits the published examples used by the tests.
