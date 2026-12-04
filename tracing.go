@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"os/user"
@@ -140,9 +141,13 @@ func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error
 
 // Resolve every component in the kernel so a symlink swap cannot redirect
 // a privileged overwrite between path validation and opening the file.
-func openCaptureFile(path string) (*os.File, error) {
+func openCaptureFile(path string, follow bool) (*os.File, error) {
+	flags := uint64(unix.O_WRONLY | unix.O_CREAT | unix.O_CLOEXEC)
+	if !follow {
+		flags |= unix.O_TRUNC
+	}
 	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
-		Flags:   unix.O_WRONLY | unix.O_CREAT | unix.O_TRUNC | unix.O_CLOEXEC,
+		Flags:   flags,
 		Mode:    0600,
 		Resolve: unix.RESOLVE_NO_SYMLINKS,
 	})
@@ -150,6 +155,38 @@ func openCaptureFile(path string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open capture", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+// A followed command can fail before producing a capture, including when the
+// launch shell cannot exec it. Keep an existing regular file intact until the
+// first row or until a successful empty capture finishes.
+type followedCaptureFile struct {
+	file    *os.File
+	started bool
+}
+
+func (f *followedCaptureFile) start() error {
+	if !f.started {
+		if err := f.file.Truncate(0); err != nil {
+			return err
+		}
+		f.started = true
+	}
+	return nil
+}
+
+func (f *followedCaptureFile) finish(captureErr error) error {
+	if captureErr != nil {
+		return captureErr
+	}
+	return f.start()
+}
+
+func (f *followedCaptureFile) Write(p []byte) (int, error) {
+	if err := f.start(); err != nil {
+		return 0, err
+	}
+	return f.file.Write(p)
 }
 
 func run(ctx context.Context, o options) (runErr error) {
@@ -187,17 +224,35 @@ func run(ctx context.Context, o options) (runErr error) {
 		return err
 	}
 	base := captureEpoch(time.Now(), time.Duration(uptime.Nano()))
-	destination := os.Stdout
+	follow := len(o.argv) > 0
+	if follow {
+		if err := links.attachFollow(&obj); err != nil {
+			return err
+		}
+	}
+	var destination io.Writer = os.Stdout
 	if o.outputFile != "" {
-		destination, err = openCaptureFile(o.outputFile)
+		file, err := openCaptureFile(o.outputFile, follow)
 		if err != nil {
 			return err
 		}
 		defer func() {
-			if err := destination.Close(); runErr == nil {
+			if err := file.Close(); runErr == nil {
 				runErr = err
 			}
 		}()
+		destination = file
+		if follow {
+			info, err := file.Stat()
+			if err != nil {
+				return err
+			}
+			if info.Mode().IsRegular() {
+				capture := &followedCaptureFile{file: file}
+				destination = capture
+				defer func() { runErr = capture.finish(runErr) }()
+			}
+		}
 	}
 	display := newOutput(o, destination)
 	engine := newEngine(o, func(e event) {
@@ -208,10 +263,7 @@ func run(ctx context.Context, o options) (runErr error) {
 	var done <-chan error
 	var childErr error
 
-	if len(o.argv) > 0 {
-		if err := links.attachFollow(&obj); err != nil {
-			return err
-		}
+	if follow {
 		childCtx, cancel := context.WithCancel(ctx)
 		// On every exit, stop and reap a still-running direct child before
 		// returning to main. Preserve the error that stopped the collector.

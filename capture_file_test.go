@@ -12,7 +12,7 @@ import (
 func TestOpenCaptureFile(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "capture")
-	f, err := openCaptureFile(target)
+	f, err := openCaptureFile(target, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestOpenCaptureFile(t *testing.T) {
 		if dest == dir {
 			path = filepath.Join(path, "capture")
 		}
-		if file, err := openCaptureFile(path); !errors.Is(err, unix.ELOOP) {
+		if file, err := openCaptureFile(path, false); !errors.Is(err, unix.ELOOP) {
 			if file != nil {
 				file.Close()
 			}
@@ -50,7 +50,7 @@ func TestOpenCaptureFile(t *testing.T) {
 	if data, err := os.ReadFile(target); err != nil || string(data) != "previous capture" {
 		t.Fatalf("after symlink opens: data %q, error %v", data, err)
 	}
-	f, err = openCaptureFile(target)
+	f, err = openCaptureFile(target, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,5 +61,50 @@ func TestOpenCaptureFile(t *testing.T) {
 	}
 	if info.Size() != 0 || info.Mode().Perm() != 0640 {
 		t.Fatalf("overwritten capture: size %d, mode %o", info.Size(), info.Mode().Perm())
+	}
+}
+
+func TestFollowedCaptureFile(t *testing.T) {
+	const previous = "previous capture"
+	failed := errors.New("capture failed")
+	for _, tt := range []struct {
+		name string
+		rows []string
+		err  error
+		want string
+	}{
+		{"failed before first row", nil, failed, previous},
+		{"successful empty capture", nil, nil, ""},
+		{"failed after first row", []string{"x"}, failed, "x"},
+		{"multiple rows", []string{"a", "b"}, nil, "ab"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "capture")
+			if err := os.WriteFile(target, []byte(previous), 0600); err != nil {
+				t.Fatal(err)
+			}
+			file, err := openCaptureFile(target, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			capture := followedCaptureFile{file: file}
+			for i, row := range tt.rows {
+				if _, err := capture.Write([]byte(row)); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					if data, err := os.ReadFile(target); err != nil || string(data) != row {
+						t.Fatalf("first row during capture: data %q, error %v", data, err)
+					}
+				}
+			}
+			if err := capture.finish(tt.err); err != tt.err {
+				t.Fatalf("finish returned %v, want %v", err, tt.err)
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != tt.want {
+				t.Fatalf("data %q, error %v, want %q", data, err, tt.want)
+			}
+		})
 	}
 }
