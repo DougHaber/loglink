@@ -35,3 +35,23 @@ func TestSharedUDPSocketDisplayFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestUDPNewSocketSamePeer(t *testing.T) {
+	for _, view := range []string{"connections", "events"} {
+		o, err := parse([]string{"--udp", "--view", view})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []event
+		p := newEngine(o, func(e event) { rows = append(rows, e) })
+		e := event{Time: time.Unix(100, 0), Destination: netip.MustParseAddr("192.0.2.1"), DestinationPort: 123}
+		for _, inode := range []uint64{41, 41, 42} {
+			p.consume(watchEvent{Kind: udpSend, Socket: inode}, e)
+			e.Time = e.Time.Add(time.Millisecond)
+		}
+		p.finishCapture()
+		if len(rows) != 2 {
+			t.Errorf("%s: got %d rows, want two socket lifetimes", view, len(rows))
+		}
+	}
+}

@@ -14,7 +14,10 @@ struct sock_common {
     struct in6_addr skc_v6_daddr, skc_v6_rcv_saddr;
     struct { struct net *net; } skc_net;
 } CORE;
-struct sock { struct sock_common __sk_common; } CORE;
+struct inode { unsigned long i_ino; } CORE;
+struct file { struct inode *f_inode; } CORE;
+struct socket { struct file *file; } CORE;
+struct sock { struct sock_common __sk_common; struct socket *sk_socket; } CORE;
 struct iovec { void *iov_base; unsigned long iov_len; } CORE;
 struct iov_iter {
     unsigned char iter_type;
@@ -129,6 +132,12 @@ static __always_inline int emit(struct state *s, int kind, long result) {
     }
     e->time = bpf_ktime_get_ns();
     e->socket = (__u64)sk;
+    if (kind == 3 || kind == 4) {
+        // The sockfs inode belongs to the socket lifetime, including across dup/fork.
+        unsigned long ino = BPF_CORE_READ(sk, sk_socket, file, f_inode, i_ino);
+        // Without a file-backed socket, prefer an extra row to suppressing a new socket.
+        e->socket = ino ? ino : (1ULL << 63) | e->time;
+    }
     e->pid = bpf_get_current_pid_tgid() >> 32;
     e->uid = bpf_get_current_uid_gid();
     e->kind = kind;

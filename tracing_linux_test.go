@@ -71,6 +71,10 @@ func TestTruncatedUDPReceive(t *testing.T) {
 	if err != nil || n != len(payload) {
 		t.Fatalf("recvfrom returned %d, %v", n, err)
 	}
+	var socket unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &socket); err != nil {
+		t.Fatal(err)
+	}
 	var ns unix.Stat_t
 	if err := unix.Stat("/proc/self/ns/net", &ns); err != nil {
 		t.Fatal(err)
@@ -87,6 +91,9 @@ func TestTruncatedUDPReceive(t *testing.T) {
 		}
 		if w.Ns != uint32(ns.Ino) || w.LocalPort != uint16(recv.LocalAddr().(*net.UDPAddr).Port) {
 			continue
+		}
+		if w.Socket != socket.Ino {
+			t.Fatalf("UDP socket identity %d, want inode %d", w.Socket, socket.Ino)
 		}
 		if w.Size != uint32(n) || w.Captured != 8 || !bytes.Equal(w.Data[:8], payload[:8]) {
 			t.Fatalf("size %d captured %d prefix %x", w.Size, w.Captured, w.Data[:8])
