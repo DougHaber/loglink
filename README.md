@@ -49,7 +49,7 @@ When you launch a command with `--`, tracing starts before the command runs. Und
 
 ## Reading the output
 
-By default, loglink prints a row for each TCP connect attempt or accept. For UDP, it prints one row per socket and peer, then shows that peer again after an idle interval. Use `--udp-idle 0` to disable suppression of repeated UDP rows.
+By default, loglink prints a row for each TCP connect attempt or accept. For UDP, it prints one row per socket and peer, then shows that peer again after an idle interval. Use `--udp-idle 0` to disable suppression of repeated UDP rows. Decoded DNS traffic over UDP counts as DNS, so a DNS-only lookup over UDP can produce no rows by default. Use `-tud` to include DNS alongside TCP and UDP.
 
 In the connections view, loglink can add a TLS, HTTP, or QUIC hostname observed within 200 ms of the connection event. A leading `≈` marks a hostname inferred from a recent DNS answer. The IP endpoints appear even when no hostname is available. In table output, use `--app` to see the observed protocol or `--cmdline` to see process arguments when available.
 
