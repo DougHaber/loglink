@@ -53,6 +53,8 @@ In the connections view, loglink waits up to 200 ms for a TLS, HTTP, or QUIC hos
 
 Use `--view events` to show all supported event categories. The default DNS summary pairs queries with replies, and the UDP idle interval still applies. You can narrow either view to TCP (`-t`), UDP (`-u`), DNS (`-d`), TLS (`-T`), HTTP (`-H`), or QUIC (`-q`). The first selector replaces the default selection. Stack switches to combine categories. A decoded DNS message counts as DNS over either TCP or UDP. For example, `-tdI` shows TCP and DNS activity with public remote endpoints. Run `./loglink --help` for all options.
 
+New capture files are private to their owner. Overwriting an existing file preserves its permissions.
+
 JSON output includes process arguments and the observed application protocol when available. Keep this in mind when sharing a capture, since command arguments can contain credentials.
 
 ## Development
@@ -64,7 +66,7 @@ go test ./...
 go build .
 ```
 
-A normal build uses the embedded BPF object. The tests run without root. After editing `bpf/watch.c`, run `go generate ./...` and commit the generated Go bindings and BPF object together. Regeneration requires Clang, LLVM, GCC, and the Linux and libbpf headers.
+A normal build uses the embedded BPF object. The default tests run without root. On a host with the tracing privileges described above, run `LOGLINK_TEST_BPF=1 go test -count=1 ./...` to exercise the live probes as well. After editing `bpf/watch.c`, run `go generate ./...` and commit the generated Go bindings and BPF object together. Regeneration requires Clang, LLVM, GCC, and the Linux and libbpf headers.
 
 ## Name
 
