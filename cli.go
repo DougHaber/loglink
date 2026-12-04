@@ -71,7 +71,7 @@ func parse(args []string) (options, error) {
 	f.Usage = func() { fmt.Fprintln(os.Stderr, "Usage: loglink [flags] [-- command [args...]]"); f.PrintDefaults() }
 	f.BoolVar(&o.version, "version", false, "print the loglink build version and exit")
 	var jsonMode bool
-	f.BoolVarP(&jsonMode, "json", "j", false, "emit detailed JSON objects (same as -o json)")
+	f.BoolVarP(&jsonMode, "json", "j", false, "emit all available event fields as JSON (same as -o json)")
 	var owner string
 	f.Uint32VarP(&o.pid, "pid", "p", 0, "show only network activity from the process with this `PID`")
 	f.StringVarP(&o.process, "process", "P", "", "show only network activity from processes with this exact kernel `name`")
@@ -96,7 +96,7 @@ func parse(args []string) (options, error) {
 	f.BoolVarP(&o.cmdline, "cmdline", "c", false, "include process arguments")
 	f.BoolVar(&o.millis, "milliseconds", false, "show milliseconds")
 	f.BoolVarP(&o.relative, "relative", "r", false, "show seconds since startup")
-	f.StringVarP(&o.format, "output-mode", "o", "table", "table, detail, json, csv or tsv")
+	f.StringVarP(&o.format, "output-mode", "o", "table", "table, detail, json (all available fields), csv or tsv")
 	f.StringVarP(&o.outputFile, "output-file", "O", "", "write rows to `path` (overwrite existing file)")
 	f.BoolVar(&o.noDimPrivate, "no-dim-private", false, "use the regular IP palette for private and local addresses")
 	defaultColor := "auto"
