@@ -143,7 +143,17 @@ func run(ctx context.Context, o options) (runErr error) {
 			entries = append(entries, l)
 		}
 		childCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
+		// On every exit, stop and reap a still-running direct child before
+		// returning to main. Preserve the error that stopped the collector.
+		defer func() {
+			cancel()
+			if done != nil {
+				err := <-done
+				if runErr == nil {
+					runErr = err
+				}
+			}
+		}()
 		done, err = launchFollowed(childCtx, o.argv, &obj)
 		if err != nil {
 			return err
@@ -269,9 +279,6 @@ func run(ctx context.Context, o options) (runErr error) {
 	engine.finishCapture()
 	if display.err != nil {
 		return display.err
-	}
-	if done != nil {
-		childErr = <-done
 	}
 	if followErr != nil {
 		return followErr

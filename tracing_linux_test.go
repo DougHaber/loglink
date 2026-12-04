@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -258,5 +259,38 @@ with open(sys.argv[2], "w") as f:
 	if row.Event != "CONNECT" || row.Source != loopback || row.Destination != loopback ||
 		int(row.DestinationPort) != peer.Port || fmt.Sprint(row.SourcePort) != string(port) {
 		t.Fatalf("unexpected mapped connection: %+v", row)
+	}
+}
+
+func TestFollowOutputFailureReapsChild(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	script := `import os, socket, sys, time
+with open(sys.argv[1], "w") as f:
+    f.write(str(os.getpid()))
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", 9999))
+time.sleep(30)`
+	o, err := parse([]string{"--view", "events", "-u", "-o", "json", "-O", "/dev/full",
+		"--", "python3", "-c", script, pidFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := run(ctx, o); !errors.Is(err, unix.ENOSPC) || ctx.Err() != nil {
+		t.Fatalf("collector returned %v (context %v)", err, ctx.Err())
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Kill(pid, 0); !errors.Is(err, unix.ESRCH) {
+		t.Fatalf("child %d still exists after collector failure: %v", pid, err)
 	}
 }

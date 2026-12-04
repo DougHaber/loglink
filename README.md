@@ -49,7 +49,7 @@ When you launch a command with `--`, tracing starts before the command runs. Und
 
 By default, loglink prints a row for each TCP connect attempt or accept. For UDP, it prints one row per socket and peer, then shows that peer again after an idle interval. Use `--udp-idle 0` to disable suppression of repeated UDP rows.
 
-In the connections view, loglink waits up to 200 ms for a TLS, HTTP, or QUIC hostname. A leading `≈` marks a hostname inferred from a recent DNS answer. The IP endpoints appear even when no hostname is available. Use `--app` to see the observed protocol or `--cmdline` to see process arguments when available.
+In the connections view, loglink can add a TLS, HTTP, or QUIC hostname observed within 200 ms of the connection event. A leading `≈` marks a hostname inferred from a recent DNS answer. The IP endpoints appear even when no hostname is available. Use `--app` to see the observed protocol or `--cmdline` to see process arguments when available.
 
 Use `--view events` to show all supported event categories. The default DNS summary pairs queries with replies, and the UDP idle interval still applies. You can narrow either view to TCP (`-t`), UDP (`-u`), DNS (`-d`), TLS (`-T`), HTTP (`-H`), or QUIC (`-q`). The first selector replaces the default selection. Stack switches to combine categories. Selectors accept positive forms such as `-t` and `--tcp=true`. An explicit false selector is an error. A decoded DNS message counts as DNS over either TCP or UDP. For example, `-tdI` shows TCP and DNS activity with public remote endpoints. Run `./loglink --help` for all options.
 
