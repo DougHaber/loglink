@@ -24,6 +24,41 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestRecordDecoderLayout(t *testing.T) {
+	want := watchEvent{Time: 17, Socket: 23, ProcessStart: 45, ArgvSize: 2, Pid: 1234, Uid: 51,
+		Ns: 7, Size: 4097, Captured: 4096, LocalPort: 23456, PeerPort: 53, Family: 10, Kind: udpReceive}
+	want.Argv[511], want.Comm[15], want.Local[15], want.Peer[15], want.Data[4095] = 1, -2, 3, 4, 5
+	// Independent little-endian encoding, deliberately starting at an odd offset.
+	sample, err := binary.Append([]byte{0}, binary.LittleEndian, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample = sample[1:]
+	d := recordDecoder{names: map[uint32]string{51: "test"}}
+	var got watchEvent
+	if _, ok, err := d.decode(sample, &got); err != nil || !ok || got != want {
+		t.Fatalf("record layout mismatch (accepted %v, error %v)", ok, err)
+	}
+	if _, _, err := d.decode(sample[:len(sample)-1], &got); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short sample returned %v", err)
+	}
+}
+
+func BenchmarkRecordDecode(b *testing.B) {
+	w := watchEvent{Kind: tcpConnect, Family: 2, Comm: [16]int8{'c', 'u', 'r', 'l'}}
+	sample, err := binary.Append(nil, binary.LittleEndian, w)
+	if err != nil {
+		b.Fatal(err)
+	}
+	d := recordDecoder{names: map[uint32]string{0: "root"}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, ok, err := d.decode(sample, &w); err != nil || !ok {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestCaptureTimeAfterSuspend(t *testing.T) {
 	start := time.Now()
 	uptime := 3 * time.Hour
@@ -168,20 +203,20 @@ type queuedReader struct {
 
 func (*queuedReader) SetDeadline(time.Time) {}
 func (r *queuedReader) Flush() error        { r.flushed = true; return nil }
-func (r *queuedReader) Read() (ringbuf.Record, error) {
+func (r *queuedReader) ReadInto(record *ringbuf.Record) error {
 	if !r.flushed {
-		return ringbuf.Record{}, errors.New("reader was not flushed")
+		return errors.New("reader was not flushed")
 	}
 	if r.timeout {
 		r.timeout = false
-		return ringbuf.Record{}, os.ErrDeadlineExceeded
+		return os.ErrDeadlineExceeded
 	}
 	if len(r.records) == 0 {
-		return ringbuf.Record{}, ringbuf.ErrFlushed
+		return ringbuf.ErrFlushed
 	}
-	rec := r.records[0]
+	*record = r.records[0]
 	r.records = r.records[1:]
-	return rec, nil
+	return nil
 }
 
 func TestDrainCapturePairsQueuedDNSReply(t *testing.T) {

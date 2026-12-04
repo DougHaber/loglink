@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +11,7 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
@@ -110,9 +109,17 @@ type recordDecoder struct {
 }
 
 func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error) {
-	if err := binary.Read(bytes.NewReader(sample), binary.LittleEndian, w); err != nil {
-		return event{}, false, err
+	// bpf2go gives this pointer-free event host layout on the little-endian
+	// targets selected by the embedded object. Copy into aligned storage so
+	// samples need no alignment and the next ring read can reuse its buffer.
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(w)), unsafe.Sizeof(*w))
+	if len(sample) < len(dst) {
+		if len(sample) == 0 {
+			return event{}, false, io.EOF
+		}
+		return event{}, false, io.ErrUnexpectedEOF
 	}
+	copy(dst, sample)
 	if w.Captured > uint32(len(w.Data)) || w.Kind < tcpConnect || w.Kind > tcpReceive {
 		return event{}, false, nil
 	}
@@ -311,6 +318,7 @@ func run(ctx context.Context, o options) (runErr error) {
 		}
 		return nil
 	}
+	var record ringbuf.Record
 	for ctx.Err() == nil {
 		if !time.Now().Before(next) {
 			if len(o.argv) > 0 {
@@ -347,7 +355,7 @@ func run(ctx context.Context, o options) (runErr error) {
 			}
 		}
 		reader.SetDeadline(deadline)
-		record, err := reader.Read()
+		err := reader.ReadInto(&record)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			// The reader can deliver a previous timeout after draining records.
 			// Advance only once the current deadline has passed and the ring is empty.
@@ -385,14 +393,15 @@ func run(ctx context.Context, o options) (runErr error) {
 func drainCapture(reader interface {
 	SetDeadline(time.Time)
 	Flush() error
-	Read() (ringbuf.Record, error)
+	ReadInto(*ringbuf.Record) error
 }, consume func(ringbuf.Record) error) error {
 	reader.SetDeadline(time.Time{})
 	if err := reader.Flush(); err != nil {
 		return err
 	}
+	var record ringbuf.Record
 	for {
-		record, err := reader.Read()
+		err := reader.ReadInto(&record)
 		switch {
 		case errors.Is(err, ringbuf.ErrFlushed):
 			return nil
