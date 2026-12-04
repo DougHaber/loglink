@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestProcessFilters(t *testing.T) {
@@ -63,5 +64,25 @@ func TestCommandGate(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != args[5] {
 		t.Fatal(string(data), err)
+	}
+}
+
+func TestEngineFiltersTCPRows(t *testing.T) {
+	for _, view := range []string{"events", "connections"} {
+		t.Run(view, func(t *testing.T) {
+			o, err := parse([]string{"--view", view, "--pid", "2"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rows []event
+			p := newEngine(o, func(e event) { rows = append(rows, e) })
+			for _, pid := range []uint32{1, 2} {
+				p.consume(watchEvent{Kind: tcpConnect, Socket: uint64(pid)}, event{PID: pid, Time: time.Unix(100, 0)})
+			}
+			p.finishCapture()
+			if len(rows) != 1 || rows[0].PID != 2 {
+				t.Fatalf("rows: %+v", rows)
+			}
+		})
 	}
 }

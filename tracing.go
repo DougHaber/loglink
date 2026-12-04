@@ -255,11 +255,7 @@ func run(ctx context.Context, o options) (runErr error) {
 		}
 	}
 	display := newOutput(o, destination)
-	engine := newEngine(o, func(e event) {
-		if o.matches(e) {
-			display.write(e)
-		}
-	})
+	engine := newEngine(o, display.write)
 	var done <-chan error
 	var childErr error
 

@@ -15,11 +15,7 @@ func TestSharedUDPSocketDisplayFilter(t *testing.T) {
 					t.Fatal(err)
 				}
 				var got []event
-				p := newEngine(o, func(e event) {
-					if o.matches(e) {
-						got = append(got, e)
-					}
-				})
+				p := newEngine(o, func(e event) { got = append(got, e) })
 				e := event{Time: time.Unix(100, 0), PID: 1, UID: 1, Process: "parent", Destination: netip.MustParseAddr("192.0.2.1")}
 				w := watchEvent{Kind: 3, Socket: 1}
 				p.consume(w, e)

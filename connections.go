@@ -44,7 +44,7 @@ func (p *engine) finish(el *list.Element) {
 	c := el.Value.(connection)
 	delete(p.waiting, c.key)
 	p.queue.Remove(el)
-	p.write(c.row)
+	p.emit(c.row)
 }
 
 func (p *engine) flushConnections(now time.Time) {

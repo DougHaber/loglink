@@ -158,9 +158,15 @@ func public(ip netip.Addr) bool {
 	}
 	return true
 }
+func (p *engine) emit(e event) {
+	if p.o.matches(e) {
+		p.write(e)
+	}
+}
+
 func (p *engine) show(e event, cat eventCategory, visible bool) {
 	if p.o.selected[cat] && (!p.o.internet || visible) {
-		p.write(e)
+		p.emit(e)
 	}
 }
 func (p *engine) expire(now time.Time) {

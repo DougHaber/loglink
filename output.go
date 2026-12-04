@@ -184,6 +184,32 @@ func (out *output) write(e event) {
 		return
 	}
 
+	out.writeHuman(e, pid, uid)
+}
+
+func (out *output) paint(s string) string {
+	if out.color {
+		return shade(s)
+	}
+	return s
+}
+
+func (out *output) endpoint(ip netip.Addr, port uint16) string {
+	if !out.color {
+		return netip.AddrPortFrom(ip, port).String()
+	}
+	addr := shade(ip.String())
+	scope := ip.Unmap()
+	if !out.o.noDimPrivate && (scope.IsPrivate() || scope.IsLoopback() || scope.IsLinkLocalUnicast()) {
+		addr = paletteShade(ip.String(), privatePalette)
+	}
+	if ip.Is6() {
+		addr = "[" + addr + "]"
+	}
+	return addr + ":" + out.ephemeral.shade(port)
+}
+
+func (out *output) writeHuman(e event, pid, uid string) {
 	stamp := e.Time.Local().Format("2006-01-02 15:04:05")
 	if out.o.millis {
 		stamp += e.Time.Format(".000")
@@ -191,31 +217,11 @@ func (out *output) write(e event) {
 	if out.o.relative {
 		stamp = fmt.Sprintf("%.3f", e.Time.Sub(out.start).Seconds())
 	}
-	paint := func(s string) string {
-		if out.color {
-			return shade(s)
-		}
-		return s
-	}
-	endpoint := func(ip netip.Addr, port uint16) string {
-		if !out.color {
-			return netip.AddrPortFrom(ip, port).String()
-		}
-		addr := shade(ip.String())
-		scope := ip.Unmap()
-		if !out.o.noDimPrivate && (scope.IsPrivate() || scope.IsLoopback() || scope.IsLinkLocalUnicast()) {
-			addr = paletteShade(ip.String(), privatePalette)
-		}
-		if ip.Is6() {
-			addr = "[" + addr + "]"
-		}
-		return addr + ":" + out.ephemeral.shade(port)
-	}
 	user, proc := clean(e.User), clean(e.Process)
 	plain := [8]string{stamp, e.Event, pid, uid, user, proc,
 		netip.AddrPortFrom(e.Source, e.SourcePort).String(), netip.AddrPortFrom(e.Destination, e.DestinationPort).String()}
-	cells := [8]string{stamp, e.Event, paint(pid), paint(uid), paint(user), paint(proc),
-		endpoint(e.Source, e.SourcePort), endpoint(e.Destination, e.DestinationPort)}
+	cells := [8]string{stamp, e.Event, out.paint(pid), out.paint(uid), out.paint(user), out.paint(proc),
+		out.endpoint(e.Source, e.SourcePort), out.endpoint(e.Destination, e.DestinationPort)}
 	if out.color {
 		cells[0] = "\x1b[38;5;242m" + stamp + "\x1b[0m"
 		cells[1] = eventShade(e.Event)
@@ -230,19 +236,18 @@ func (out *output) write(e event) {
 			}
 		}
 	}
-	showApp := out.o.view == "connections" && out.o.app
 	app := clean(e.App)
 	coloredApp := app
 	if app != "" {
-		coloredApp = paint(app)
-	}
-	command := clean(e.Command)
-	if command == "" && out.o.cmdline {
-		command = "—"
+		coloredApp = out.paint(app)
 	}
 	if out.o.format == "detail" {
+		command := clean(e.Command)
+		if command == "" && out.o.cmdline {
+			command = "—"
+		}
 		var extra strings.Builder
-		if showApp {
+		if out.showAppColumn() {
 			fmt.Fprintf(&extra, "  App      %s\n", coloredApp)
 		}
 		if out.o.cmdline {
@@ -252,6 +257,14 @@ func (out *output) write(e event) {
 			cells[0], cells[1], cells[5], cells[2], cells[4], cells[3], cells[6], cells[7], extra.String(), detail)
 		return
 	}
+	out.writeTable(e, plain, cells, detail, coloredApp)
+}
+
+func (out *output) showAppColumn() bool {
+	return out.o.view == "connections" && out.o.app
+}
+
+func (out *output) writeTable(e event, plain, cells [8]string, detail, coloredApp string) {
 	if !out.o.fullDNS && (strings.HasPrefix(e.Event, "DNS") || strings.HasPrefix(detail, "dns≈")) {
 		suffix := ""
 		if i := strings.LastIndex(detail, " ("); i >= 0 && strings.HasSuffix(detail, ")") {
@@ -265,8 +278,8 @@ func (out *output) write(e event) {
 		if e.executable != "" {
 			name := clean(filepath.Base(e.executable))
 			args := clean(strings.TrimPrefix(e.Command, e.executable))
-			plain[5], cells[5] = name+args, paint(name)+args
-		} else if proc == "" {
+			plain[5], cells[5] = name+args, out.paint(name)+args
+		} else if plain[5] == "" {
 			plain[5], cells[5] = "—", "—"
 		}
 	}
@@ -279,6 +292,24 @@ func (out *output) write(e event) {
 	}
 
 	labels, values := headers[:], cells[:]
+	if out.showAppColumn() {
+		labels = append(labels, "APP")
+		values = append(values, coloredApp)
+	}
+	labels = append(labels, lastHeader)
+	values = append(values, detail)
+	sizes, screen := out.tableWidths(plain, headers[1] == "PROTO", max(len(lastHeader), ansi.StringWidth(detail)))
+	render := func(row []string) string { return tableLine(row, sizes, screen, out.color) }
+	if !out.header {
+		_, out.err = fmt.Fprintln(out.w, render(labels))
+		out.header = true
+	}
+	if out.err == nil {
+		_, out.err = fmt.Fprintln(out.w, render(values))
+	}
+}
+
+func (out *output) tableWidths(plain [8]string, proto bool, detailWidth int) ([]int, int) {
 	screen := 0
 	if out.terminal != nil {
 		if size, err := unix.IoctlGetWinsize(int(out.terminal.Fd()), unix.TIOCGWINSZ); err == nil {
@@ -293,7 +324,7 @@ func (out *output) write(e event) {
 	widths := out.widths
 	if screen > 0 {
 		widths = [8]int{19, 10, 7, 7, 12, 16, 24, 24}
-		if headers[1] == "PROTO" {
+		if proto {
 			widths[1] = 5
 		}
 		if out.o.millis && !out.o.relative {
@@ -305,15 +336,11 @@ func (out *output) write(e event) {
 	}
 	sizes := widths[:]
 	minimum := []int{10, 3, 4, 3, 4, 7, 9, 11}
-	if showApp {
-		labels = append(labels, "APP")
-		values = append(values, coloredApp)
+	if out.showAppColumn() {
 		sizes = append(sizes, 5)
 		minimum = append(minimum, 3)
 	}
-	labels = append(labels, lastHeader)
-	values = append(values, detail)
-	sizes = append(sizes, max(len(lastHeader), ansi.StringWidth(detail)))
+	sizes = append(sizes, detailWidth)
 	minimum = append(minimum, 12)
 	if screen > 0 {
 		// Terminal column boundaries depend only on geometry and selected columns.
@@ -330,14 +357,7 @@ func (out *output) write(e event) {
 		}
 		fitColumns(sizes, minimum, screen)
 	}
-	render := func(row []string) string { return tableLine(row, sizes, screen, out.color) }
-	if !out.header {
-		_, out.err = fmt.Fprintln(out.w, render(labels))
-		out.header = true
-	}
-	if out.err == nil {
-		_, out.err = fmt.Fprintln(out.w, render(values))
-	}
+	return sizes, screen
 }
 
 // Shrink the widest surplus first, stopping at the supplied minima.
