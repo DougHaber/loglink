@@ -255,7 +255,10 @@ SEC("kprobe") int connect4_entry(void *ctx) {
 SEC("kretprobe") int connected4(void *ctx) {
     __u64 id = bpf_get_current_pid_tgid();
     struct state *s = bpf_map_lookup_elem(&pending, &id);
-    if (s && BPF_CORE_READ(s->sk, __sk_common.skc_family) == 2) {
+    if (!s) return 0;
+    // Read the map value normally. Only the kernel socket needs relocation.
+    struct sock *sk = s->sk;
+    if (BPF_CORE_READ(sk, __sk_common.skc_family) == 2) {
         emit(s, 1, (int)REG(ax,0));
         bpf_map_delete_elem(&pending, &id);
     }
