@@ -81,7 +81,7 @@ func run(ctx context.Context, o options) (runErr error) {
 		name        string
 		entry, exit *ebpf.Program
 	}{
-		{"tcp_v4_connect", obj.ConnectEntry, obj.Connected}, {"tcp_v6_connect", obj.ConnectEntry, obj.Connected},
+		{"tcp_v4_connect", obj.Connect4Entry, obj.Connected4}, {"tcp_v6_connect", obj.ConnectEntry, obj.Connected},
 		{"inet_csk_accept", nil, obj.Accepted}, {"udp_sendmsg", obj.IoEntry, obj.UdpSent}, {"udpv6_sendmsg", obj.IoEntry, obj.UdpSent},
 		{"udp_recvmsg", obj.IoEntry, obj.UdpReceived}, {"udpv6_recvmsg", obj.IoEntry, obj.UdpReceived},
 		{"tcp_sendmsg", obj.IoEntry, obj.TcpSent}, {"tcp_recvmsg", obj.IoEntry, obj.TcpReceived},

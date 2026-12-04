@@ -211,3 +211,52 @@ func TestDrainCapturePairsQueuedDNSReply(t *testing.T) {
 		t.Fatalf("expected a single matched DNS reply, got %+v", rows)
 	}
 }
+
+func TestMappedTCPConnect(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	peer := listener.Addr().(*net.TCPAddr)
+	dir := t.TempDir()
+	localFile := filepath.Join(dir, "local-port")
+	output := filepath.Join(dir, "events")
+	script := `import socket, sys
+s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+s.connect(("::ffff:127.0.0.1", int(sys.argv[1])))
+with open(sys.argv[2], "w") as f:
+    f.write(str(s.getsockname()[1]))`
+	o, err := parse([]string{"--view", "events", "-t", "-o", "json", "-O", output,
+		"--", "python3", "-c", script, fmt.Sprint(peer.Port), localFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := run(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	port, err := os.ReadFile(localFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unmarshal also rejects a second row from a nested connect probe.
+	var row event
+	if err := json.Unmarshal(rows, &row); err != nil {
+		t.Fatal(err)
+	}
+	loopback := netip.MustParseAddr("127.0.0.1")
+	if row.Event != "CONNECT" || row.Source != loopback || row.Destination != loopback ||
+		int(row.DestinationPort) != peer.Port || fmt.Sprint(row.SourcePort) != string(port) {
+		t.Fatalf("unexpected mapped connection: %+v", row)
+	}
+}

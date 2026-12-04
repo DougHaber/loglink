@@ -245,6 +245,22 @@ static __always_inline int endpoints(struct sk_buff *skb, int incoming) {
 SEC("kprobe") int udp_in(void *ctx) { return endpoints((void *)REG(si,1), 1); }
 SEC("kprobe") int udp_out4(void *ctx) { return endpoints((void *)REG(si,1), 0); }
 SEC("kprobe") int udp_out6(void *ctx) { return endpoints((void *)REG(di,0), 0); }
+// A mapped IPv6 connect calls tcp_v4_connect inside tcp_v6_connect.
+// Keep the outer sockaddr and wait for the IPv6 source address to be finalized.
+SEC("kprobe") int connect4_entry(void *ctx) {
+    struct sock *sk = (void *)REG(di,0);
+    if (BPF_CORE_READ(sk, __sk_common.skc_family) != 2) return 0;
+    return enter(sk, 0, (void *)REG(si,1));
+}
+SEC("kretprobe") int connected4(void *ctx) {
+    __u64 id = bpf_get_current_pid_tgid();
+    struct state *s = bpf_map_lookup_elem(&pending, &id);
+    if (s && BPF_CORE_READ(s->sk, __sk_common.skc_family) == 2) {
+        emit(s, 1, (int)REG(ax,0));
+        bpf_map_delete_elem(&pending, &id);
+    }
+    return 0;
+}
 SEC("kprobe") int connect_entry(void *ctx) { return enter((void *)REG(di,0), 0, (void *)REG(si,1)); }
 SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)REG(si,1), 0); }
 SEC("kretprobe") int accepted(void *ctx) { struct state s = {.sk=(void *)REG(ax,0)}; return emit(&s,2,0); }

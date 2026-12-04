@@ -39,27 +39,29 @@ type watchEvent struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	watchMapDrops         = "drops"
-	watchMapEvents        = "events"
-	watchMapFollowed      = "followed"
-	watchMapLauncher      = "launcher"
-	watchMapPending       = "pending"
-	watchProgAccepted     = "accepted"
-	watchProgConnectEntry = "connect_entry"
-	watchProgConnected    = "connected"
-	watchProgFollowExit   = "follow_exit"
-	watchProgFollowFork   = "follow_fork"
-	watchProgIoEntry      = "io_entry"
-	watchProgTcpReceived  = "tcp_received"
-	watchProgTcpSent      = "tcp_sent"
-	watchProgUdpIn        = "udp_in"
-	watchProgUdpOut4      = "udp_out4"
-	watchProgUdpOut6      = "udp_out6"
-	watchProgUdpReceived  = "udp_received"
-	watchProgUdpSent      = "udp_sent"
-	watchVarCaptureArgv   = "capture_argv"
-	watchVarFollowOnly    = "follow_only"
-	watchVarUnusedEvent   = "unused_event"
+	watchMapDrops          = "drops"
+	watchMapEvents         = "events"
+	watchMapFollowed       = "followed"
+	watchMapLauncher       = "launcher"
+	watchMapPending        = "pending"
+	watchProgAccepted      = "accepted"
+	watchProgConnect4Entry = "connect4_entry"
+	watchProgConnectEntry  = "connect_entry"
+	watchProgConnected     = "connected"
+	watchProgConnected4    = "connected4"
+	watchProgFollowExit    = "follow_exit"
+	watchProgFollowFork    = "follow_fork"
+	watchProgIoEntry       = "io_entry"
+	watchProgTcpReceived   = "tcp_received"
+	watchProgTcpSent       = "tcp_sent"
+	watchProgUdpIn         = "udp_in"
+	watchProgUdpOut4       = "udp_out4"
+	watchProgUdpOut6       = "udp_out6"
+	watchProgUdpReceived   = "udp_received"
+	watchProgUdpSent       = "udp_sent"
+	watchVarCaptureArgv    = "capture_argv"
+	watchVarFollowOnly     = "follow_only"
+	watchVarUnusedEvent    = "unused_event"
 )
 
 // loadWatch returns the embedded CollectionSpec for watch.
@@ -104,19 +106,21 @@ type watchSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type watchProgramSpecs struct {
-	Accepted     *ebpf.ProgramSpec `ebpf:"accepted"`
-	ConnectEntry *ebpf.ProgramSpec `ebpf:"connect_entry"`
-	Connected    *ebpf.ProgramSpec `ebpf:"connected"`
-	FollowExit   *ebpf.ProgramSpec `ebpf:"follow_exit"`
-	FollowFork   *ebpf.ProgramSpec `ebpf:"follow_fork"`
-	IoEntry      *ebpf.ProgramSpec `ebpf:"io_entry"`
-	TcpReceived  *ebpf.ProgramSpec `ebpf:"tcp_received"`
-	TcpSent      *ebpf.ProgramSpec `ebpf:"tcp_sent"`
-	UdpIn        *ebpf.ProgramSpec `ebpf:"udp_in"`
-	UdpOut4      *ebpf.ProgramSpec `ebpf:"udp_out4"`
-	UdpOut6      *ebpf.ProgramSpec `ebpf:"udp_out6"`
-	UdpReceived  *ebpf.ProgramSpec `ebpf:"udp_received"`
-	UdpSent      *ebpf.ProgramSpec `ebpf:"udp_sent"`
+	Accepted      *ebpf.ProgramSpec `ebpf:"accepted"`
+	Connect4Entry *ebpf.ProgramSpec `ebpf:"connect4_entry"`
+	ConnectEntry  *ebpf.ProgramSpec `ebpf:"connect_entry"`
+	Connected     *ebpf.ProgramSpec `ebpf:"connected"`
+	Connected4    *ebpf.ProgramSpec `ebpf:"connected4"`
+	FollowExit    *ebpf.ProgramSpec `ebpf:"follow_exit"`
+	FollowFork    *ebpf.ProgramSpec `ebpf:"follow_fork"`
+	IoEntry       *ebpf.ProgramSpec `ebpf:"io_entry"`
+	TcpReceived   *ebpf.ProgramSpec `ebpf:"tcp_received"`
+	TcpSent       *ebpf.ProgramSpec `ebpf:"tcp_sent"`
+	UdpIn         *ebpf.ProgramSpec `ebpf:"udp_in"`
+	UdpOut4       *ebpf.ProgramSpec `ebpf:"udp_out4"`
+	UdpOut6       *ebpf.ProgramSpec `ebpf:"udp_out6"`
+	UdpReceived   *ebpf.ProgramSpec `ebpf:"udp_received"`
+	UdpSent       *ebpf.ProgramSpec `ebpf:"udp_sent"`
 }
 
 // watchMapSpecs contains maps before they are loaded into the kernel.
@@ -189,26 +193,30 @@ type watchVariables struct {
 //
 // It can be passed to loadWatchObjects or ebpf.CollectionSpec.LoadAndAssign.
 type watchPrograms struct {
-	Accepted     *ebpf.Program `ebpf:"accepted"`
-	ConnectEntry *ebpf.Program `ebpf:"connect_entry"`
-	Connected    *ebpf.Program `ebpf:"connected"`
-	FollowExit   *ebpf.Program `ebpf:"follow_exit"`
-	FollowFork   *ebpf.Program `ebpf:"follow_fork"`
-	IoEntry      *ebpf.Program `ebpf:"io_entry"`
-	TcpReceived  *ebpf.Program `ebpf:"tcp_received"`
-	TcpSent      *ebpf.Program `ebpf:"tcp_sent"`
-	UdpIn        *ebpf.Program `ebpf:"udp_in"`
-	UdpOut4      *ebpf.Program `ebpf:"udp_out4"`
-	UdpOut6      *ebpf.Program `ebpf:"udp_out6"`
-	UdpReceived  *ebpf.Program `ebpf:"udp_received"`
-	UdpSent      *ebpf.Program `ebpf:"udp_sent"`
+	Accepted      *ebpf.Program `ebpf:"accepted"`
+	Connect4Entry *ebpf.Program `ebpf:"connect4_entry"`
+	ConnectEntry  *ebpf.Program `ebpf:"connect_entry"`
+	Connected     *ebpf.Program `ebpf:"connected"`
+	Connected4    *ebpf.Program `ebpf:"connected4"`
+	FollowExit    *ebpf.Program `ebpf:"follow_exit"`
+	FollowFork    *ebpf.Program `ebpf:"follow_fork"`
+	IoEntry       *ebpf.Program `ebpf:"io_entry"`
+	TcpReceived   *ebpf.Program `ebpf:"tcp_received"`
+	TcpSent       *ebpf.Program `ebpf:"tcp_sent"`
+	UdpIn         *ebpf.Program `ebpf:"udp_in"`
+	UdpOut4       *ebpf.Program `ebpf:"udp_out4"`
+	UdpOut6       *ebpf.Program `ebpf:"udp_out6"`
+	UdpReceived   *ebpf.Program `ebpf:"udp_received"`
+	UdpSent       *ebpf.Program `ebpf:"udp_sent"`
 }
 
 func (p *watchPrograms) Close() error {
 	return _WatchClose(
 		p.Accepted,
+		p.Connect4Entry,
 		p.ConnectEntry,
 		p.Connected,
+		p.Connected4,
 		p.FollowExit,
 		p.FollowFork,
 		p.IoEntry,
