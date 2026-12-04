@@ -4,12 +4,12 @@ go 1.26.11
 
 require (
 	github.com/charmbracelet/x/ansi v0.8.0
-	github.com/cilium/ebpf v0.17.3
+	github.com/cilium/ebpf v0.22.0
 	github.com/mattn/go-runewidth v0.0.16
-	github.com/spf13/pflag v1.0.6
-	golang.org/x/crypto v0.33.0
-	golang.org/x/net v0.35.0
-	golang.org/x/sys v0.30.0
+	github.com/spf13/pflag v1.0.10
+	golang.org/x/crypto v0.53.0
+	golang.org/x/net v0.56.0
+	golang.org/x/sys v0.46.0
 )
 
 require (
