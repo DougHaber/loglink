@@ -138,6 +138,20 @@ func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error
 	return e, true, nil
 }
 
+// Resolve every component in the kernel so a symlink swap cannot redirect
+// a privileged overwrite between path validation and opening the file.
+func openCaptureFile(path string) (*os.File, error) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
+		Flags:   unix.O_WRONLY | unix.O_CREAT | unix.O_TRUNC | unix.O_CLOEXEC,
+		Mode:    0600,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return nil, &os.PathError{Op: "open capture", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
 func run(ctx context.Context, o options) (runErr error) {
 	var obj watchObjects
 	spec, err := loadWatch()
@@ -175,7 +189,7 @@ func run(ctx context.Context, o options) (runErr error) {
 	base := captureEpoch(time.Now(), time.Duration(uptime.Nano()))
 	destination := os.Stdout
 	if o.outputFile != "" {
-		destination, err = os.OpenFile(o.outputFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+		destination, err = openCaptureFile(o.outputFile)
 		if err != nil {
 			return err
 		}
