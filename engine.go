@@ -66,35 +66,38 @@ type stream struct {
 	data []byte
 	last time.Time
 }
+
 type engine struct {
-	nextExpiry   time.Time
-	queue        list.List
-	waiting      map[flow]*list.Element
-	names        map[dnsScope]map[string]time.Time
-	initials     map[initialKey]*initialState
-	o            options
-	write        func(event)
-	udp          map[flow]*history
-	udpOrder     list.List
-	udpLimit     int
-	streams      map[flow]stream
-	pending      map[lookup]query
-	pendingOrder list.List
-	hosts        map[host]map[string]time.Time
+	httpResponses map[flow]uint16 // socket and peer to the response direction
+	nextExpiry    time.Time
+	queue         list.List
+	waiting       map[flow]*list.Element
+	names         map[dnsScope]map[string]time.Time
+	initials      map[initialKey]*initialState
+	o             options
+	write         func(event)
+	udp           map[flow]*history
+	udpOrder      list.List
+	udpLimit      int
+	streams       map[flow]stream
+	pending       map[lookup]query
+	pendingOrder  list.List
+	hosts         map[host]map[string]time.Time
 }
 
 func newEngine(o options, w func(event)) *engine {
 	return &engine{
-		o:        o,
-		write:    w,
-		waiting:  make(map[flow]*list.Element),
-		names:    make(map[dnsScope]map[string]time.Time),
-		initials: make(map[initialKey]*initialState),
-		udp:      make(map[flow]*history),
-		udpLimit: maxUDPHistory,
-		streams:  make(map[flow]stream),
-		pending:  make(map[lookup]query),
-		hosts:    make(map[host]map[string]time.Time),
+		httpResponses: make(map[flow]uint16),
+		o:             o,
+		write:         w,
+		waiting:       make(map[flow]*list.Element),
+		names:         make(map[dnsScope]map[string]time.Time),
+		initials:      make(map[initialKey]*initialState),
+		udp:           make(map[flow]*history),
+		udpLimit:      maxUDPHistory,
+		streams:       make(map[flow]stream),
+		pending:       make(map[lookup]query),
+		hosts:         make(map[host]map[string]time.Time),
 	}
 }
 func (p *engine) touchUDP(k flow) *history {
@@ -248,6 +251,11 @@ func (p *engine) consume(w watchEvent, e event) {
 	}
 	switch w.Kind {
 	case tcpConnect, tcpAccept:
+		responseKind := tcpReceive
+		if w.Kind == tcpAccept {
+			responseKind = tcpSend
+		}
+		p.setResponseDirection(k, responseKind)
 		for _, kind := range []uint16{tcpSend, tcpReceive} {
 			key := k
 			key.kind = kind
@@ -319,6 +327,12 @@ func (p *engine) consume(w watchEvent, e event) {
 	}
 }
 
+func (p *engine) setResponseDirection(k flow, kind uint16) {
+	key := connectionKey(k)
+	room(p.httpResponses, key, 65536)
+	p.httpResponses[key] = kind
+}
+
 func (p *engine) consumeTCPStream(k flow, w *watchEvent, e event, visible bool) {
 	if w.Size == 0 {
 		return
@@ -356,6 +370,23 @@ func (p *engine) consumeTCPStream(k flow, w *watchEvent, e event, visible bool) 
 				p.show(e, categoryTLS, visible)
 			}
 		} else {
+			direction := p.httpResponses[connectionKey(k)]
+			if direction == 0 {
+				response, partial := httpResponsePrefix(s.data)
+				if response {
+					// HTTP/1 responses and their bodies keep the same direction across requests.
+					p.setResponseDirection(k, k.kind)
+					delete(p.streams, k)
+					return
+				}
+				if partial {
+					break
+				}
+			}
+			if direction == k.kind {
+				delete(p.streams, k)
+				return
+			}
 			n = httpRequest(s.data, &s.body, func(req *http.Request) {
 				e.Event = "HTTP"
 				e.Detail = req.Method + " " + req.Host + req.RequestURI

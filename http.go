@@ -60,6 +60,34 @@ func (b *httpBody) consume(data []byte) int {
 	}
 	return end + 2
 }
+
+// Recognize the status prefix before the request parser rejects the slash.
+// Keep a partial prefix until the next read, including a split status code.
+func httpResponsePrefix(data []byte) (response, partial bool) {
+	const prefix = "HTTP/1."
+	if len(data) < len(prefix) {
+		return false, bytes.HasPrefix([]byte(prefix), data)
+	}
+	if !bytes.HasPrefix(data, []byte(prefix)) {
+		return false, false
+	}
+	for i := len(prefix); i < min(len(data), 13); i++ {
+		switch i {
+		case 8:
+			if data[i] != ' ' {
+				return false, false
+			}
+		case 12:
+			return data[i] == ' ' || data[i] == '\r', false
+		default:
+			if data[i] < '0' || data[i] > '9' {
+				return false, false
+			}
+		}
+	}
+	return false, true
+}
+
 func httpRequest(b []byte, body *httpBody, emit func(*http.Request)) int {
 	i := bytes.IndexByte(b, ' ')
 	if i < 0 {
