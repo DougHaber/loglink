@@ -43,10 +43,13 @@ struct state { struct sock *sk; void *name, *buf; unsigned long avail;
     __u8 local[16], peer[16];
     __u16 family, local_port, peer_port;
 };
+// A Fast Open send can enter tcp_v4_connect or tcp_v6_connect before returning.
+enum { IO_CALL, CONNECT_CALL };
+struct pending_key { __u64 task, operation; };
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 32768);
-    __type(key, __u64);
+    __type(key, struct pending_key);
     __type(value, struct state);
 } pending SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_RINGBUF); __uint(max_entries, 1 << 24); } events SEC(".maps");
@@ -99,11 +102,14 @@ int task_exit(struct bpf_raw_tracepoint_args *args) {
     // Both sched_process_exit and sched_process_free pass the task as argument 0.
     __u64 id = args->args[0];
     // A missed return can leave state behind until the owning task exits.
-    bpf_map_delete_elem(&pending, &id);
+    struct pending_key key = {id, IO_CALL};
+    bpf_map_delete_elem(&pending, &key);
+    key.operation = CONNECT_CALL;
+    bpf_map_delete_elem(&pending, &key);
     if (follow_only) bpf_map_delete_elem(&followed, &id);
     return 0;
 }
-static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name) {
+static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name, __u64 operation) {
     __u64 task = bpf_get_current_task();
     if (follow_only && !bpf_map_lookup_elem(&followed, &task)) return 0;
     struct state s = {.sk = sk, .name = name};
@@ -127,7 +133,8 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
             s.avail = count;
         }
     }
-    if (bpf_map_update_elem(&pending, &task, &s, BPF_ANY)) count_loss(0);
+    struct pending_key key = {task, operation};
+    if (bpf_map_update_elem(&pending, &key, &s, BPF_ANY)) count_loss(0);
     return 0;
 }
 // The stored cursor addresses the caller's kernel-owned iovec array, which
@@ -274,9 +281,9 @@ static __always_inline int emit(struct state *s, int kind, long result) {
     return 0;
 }
 static __always_inline int leave(int kind, long result) {
-    __u64 id = bpf_get_current_task();
-    struct state *s = bpf_map_lookup_elem(&pending, &id);
-    if (s) { emit(s, kind, result); bpf_map_delete_elem(&pending, &id); }
+    struct pending_key key = {bpf_get_current_task(), kind == 1 ? CONNECT_CALL : IO_CALL};
+    struct state *s = bpf_map_lookup_elem(&pending, &key);
+    if (s) { emit(s, kind, result); bpf_map_delete_elem(&pending, &key); }
     return 0;
 }
 // CO-RE register access for x86-64 and arm64.
@@ -286,8 +293,8 @@ struct pt_regs___a { unsigned long regs[31]; } CORE;
     BPF_CORE_READ((struct pt_regs___x *)ctx,x) : BPF_CORE_READ((struct pt_regs___a *)ctx,regs[a]))
 struct sk_buff { unsigned char *head; __u16 network_header, transport_header; } CORE;
 static __always_inline int endpoints(struct sk_buff *skb, int incoming) {
-    __u64 id = bpf_get_current_task();
-    struct state *s = bpf_map_lookup_elem(&pending, &id);
+    struct pending_key key = {bpf_get_current_task(), IO_CALL};
+    struct state *s = bpf_map_lookup_elem(&pending, &key);
     if (!s || !skb) return 0;
     unsigned char *head = BPF_CORE_READ(skb, head);
     unsigned char *ip = head + BPF_CORE_READ(skb, network_header);
@@ -318,44 +325,44 @@ SEC("kprobe") int udp_out6(void *ctx) { return endpoints((void *)REG(di,0), 0); 
 SEC("kprobe") int connect4_entry(void *ctx) {
     struct sock *sk = (void *)REG(di,0);
     if (BPF_CORE_READ(sk, __sk_common.skc_family) != 2) return 0;
-    return enter(sk, 0, (void *)REG(si,1));
+    return enter(sk, 0, (void *)REG(si,1), CONNECT_CALL);
 }
 SEC("kretprobe") int connected4(void *ctx) {
-    __u64 id = bpf_get_current_task();
-    struct state *s = bpf_map_lookup_elem(&pending, &id);
+    struct pending_key key = {bpf_get_current_task(), CONNECT_CALL};
+    struct state *s = bpf_map_lookup_elem(&pending, &key);
     if (!s) return 0;
     // Read the map value normally. Only the kernel socket needs relocation.
     struct sock *sk = s->sk;
     if (BPF_CORE_READ(sk, __sk_common.skc_family) == 2) {
         emit(s, 1, (int)REG(ax,0));
-        bpf_map_delete_elem(&pending, &id);
+        bpf_map_delete_elem(&pending, &key);
     }
     return 0;
 }
-SEC("kprobe") int connect_entry(void *ctx) { return enter((void *)REG(di,0), 0, (void *)REG(si,1)); }
-SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)REG(si,1), 0); }
+SEC("kprobe") int connect_entry(void *ctx) { return enter((void *)REG(di,0), 0, (void *)REG(si,1), CONNECT_CALL); }
+SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)REG(si,1), 0, IO_CALL); }
 // TCP and UDP recvmsg take their input flags in the fourth argument.
 enum { recv_oob = 0x01, recv_peek = 0x02, recv_trunc = 0x20, recv_errqueue = 0x2000 };
 SEC("kprobe") int udp_recv_entry(void *ctx) {
     if (REG(cx,3) & (recv_peek | recv_errqueue)) {
-        __u64 id = bpf_get_current_task();
-        bpf_map_delete_elem(&pending, &id);
+        struct pending_key key = {bpf_get_current_task(), IO_CALL};
+        bpf_map_delete_elem(&pending, &key);
         return 0;
     }
     // UDP MSG_TRUNC still copies the datagram prefix that fits in the buffer.
-    return enter((void *)REG(di,0), (void *)REG(si,1), 0);
+    return enter((void *)REG(di,0), (void *)REG(si,1), 0, IO_CALL);
 }
 SEC("kprobe") int tcp_recv_entry(void *ctx) {
     unsigned int flags = REG(cx,3);
     // These reads do not consume bytes from the normal TCP stream.
     if (flags & (recv_peek | recv_oob | recv_errqueue)) {
-        __u64 id = bpf_get_current_task();
-        bpf_map_delete_elem(&pending, &id);
+        struct pending_key key = {bpf_get_current_task(), IO_CALL};
+        bpf_map_delete_elem(&pending, &key);
         return 0;
     }
     // MSG_TRUNC consumes bytes without copying them into the caller's buffer.
     struct msghdr *msg = flags & recv_trunc ? 0 : (void *)REG(si,1);
-    return enter((void *)REG(di,0), msg, 0);
+    return enter((void *)REG(di,0), msg, 0, IO_CALL);
 }
 SEC("kretprobe") int accepted(void *ctx) { struct state s = {.sk=(void *)REG(ax,0)}; return emit(&s,2,0); }
 #define EXIT(fn,kind) SEC("kretprobe") int fn(void *ctx) { return leave(kind,(int)REG(ax,0)); }

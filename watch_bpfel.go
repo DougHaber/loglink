@@ -35,6 +35,12 @@ type watchEvent struct {
 	Data         [4096]uint8
 }
 
+type watchPendingKey struct {
+	_         structs.HostLayout
+	Task      uint64
+	Operation uint64
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
