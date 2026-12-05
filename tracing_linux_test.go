@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf/asm"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	"golang.org/x/net/dns/dnsmessage"
@@ -154,6 +155,88 @@ func TestUDPReceiveModes(t *testing.T) {
 			t.Fatalf("size %d captured %d prefix %x", w.Size, w.Captured, w.Data[:8])
 		}
 		break
+	}
+}
+
+func TestExitReclaimsMissedReturn(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	for _, follow := range []uint8{0, 1} {
+		t.Run(fmt.Sprintf("follow=%d", follow), func(t *testing.T) {
+			spec, err := loadWatch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := spec.Variables["follow_only"].Set(follow); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the real entry and attachment paths but omit UDP send return processing.
+			spec.Programs["udp_sent"].Instructions = asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}
+			var obj watchObjects
+			if err := spec.LoadAndAssign(&obj, nil); err != nil {
+				t.Fatal(err)
+			}
+			defer obj.Close()
+			var links probeLinks
+			defer links.close()
+			if err := links.attachNetwork(&obj); err != nil {
+				t.Fatal(err)
+			}
+			// Use the fork hook in both cases to obtain just the child's task key.
+			if err := links.attachTaskHook("sched_process_fork", obj.FollowFork); err != nil {
+				t.Fatal(err)
+			}
+			listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			const script = `import signal, socket, sys
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', int(sys.argv[1])))
+signal.pause()`
+			port := listener.LocalAddr().(*net.UDPAddr).Port
+			done, err := launchFollowed(ctx, []string{"python3", "-c", script, fmt.Sprint(port)}, &obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { cancel(); <-done }()
+			deadline, _ := ctx.Deadline()
+			listener.SetReadDeadline(deadline)
+			if _, _, err := listener.ReadFromUDP(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			// The launch shell may fork short-lived helpers. Only the UDP sender
+			// has a pending socket call when its datagram reaches the listener.
+			var task, key uint64
+			var followed uint8
+			tasks := obj.Followed.Iterate()
+			for tasks.Next(&key, &followed) {
+				data, err := obj.Pending.LookupBytes(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if data != nil {
+					if task != 0 {
+						t.Fatal("multiple followed tasks have pending socket calls")
+					}
+					task = key
+				}
+			}
+			if err := tasks.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if task == 0 {
+				t.Fatal("missing UDP send entry before exit")
+			}
+			cancel()
+			<-done
+			if data, err := obj.Pending.LookupBytes(task); err != nil || data != nil {
+				t.Fatalf("pending entry after exit: %x, %v", data, err)
+			}
+		})
 	}
 }
 

@@ -50,9 +50,9 @@ const (
 	watchProgConnectEntry  = "connect_entry"
 	watchProgConnected     = "connected"
 	watchProgConnected4    = "connected4"
-	watchProgFollowExit    = "follow_exit"
 	watchProgFollowFork    = "follow_fork"
 	watchProgIoEntry       = "io_entry"
+	watchProgTaskExit      = "task_exit"
 	watchProgTcpReceived   = "tcp_received"
 	watchProgTcpRecvEntry  = "tcp_recv_entry"
 	watchProgTcpSent       = "tcp_sent"
@@ -114,9 +114,9 @@ type watchProgramSpecs struct {
 	ConnectEntry  *ebpf.ProgramSpec `ebpf:"connect_entry"`
 	Connected     *ebpf.ProgramSpec `ebpf:"connected"`
 	Connected4    *ebpf.ProgramSpec `ebpf:"connected4"`
-	FollowExit    *ebpf.ProgramSpec `ebpf:"follow_exit"`
 	FollowFork    *ebpf.ProgramSpec `ebpf:"follow_fork"`
 	IoEntry       *ebpf.ProgramSpec `ebpf:"io_entry"`
+	TaskExit      *ebpf.ProgramSpec `ebpf:"task_exit"`
 	TcpReceived   *ebpf.ProgramSpec `ebpf:"tcp_received"`
 	TcpRecvEntry  *ebpf.ProgramSpec `ebpf:"tcp_recv_entry"`
 	TcpSent       *ebpf.ProgramSpec `ebpf:"tcp_sent"`
@@ -206,9 +206,9 @@ type watchPrograms struct {
 	ConnectEntry  *ebpf.Program `ebpf:"connect_entry"`
 	Connected     *ebpf.Program `ebpf:"connected"`
 	Connected4    *ebpf.Program `ebpf:"connected4"`
-	FollowExit    *ebpf.Program `ebpf:"follow_exit"`
 	FollowFork    *ebpf.Program `ebpf:"follow_fork"`
 	IoEntry       *ebpf.Program `ebpf:"io_entry"`
+	TaskExit      *ebpf.Program `ebpf:"task_exit"`
 	TcpReceived   *ebpf.Program `ebpf:"tcp_received"`
 	TcpRecvEntry  *ebpf.Program `ebpf:"tcp_recv_entry"`
 	TcpSent       *ebpf.Program `ebpf:"tcp_sent"`
@@ -227,9 +227,9 @@ func (p *watchPrograms) Close() error {
 		p.ConnectEntry,
 		p.Connected,
 		p.Connected4,
-		p.FollowExit,
 		p.FollowFork,
 		p.IoEntry,
+		p.TaskExit,
 		p.TcpReceived,
 		p.TcpRecvEntry,
 		p.TcpSent,

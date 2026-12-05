@@ -100,7 +100,23 @@ func (links *probeLinks) close() error {
 	return err
 }
 
+func (links *probeLinks) attachTaskHook(name string, prog *ebpf.Program) error {
+	l, err := link.AttachRawTracepoint(link.RawTracepointOptions{Name: name, Program: prog})
+	if err != nil {
+		return fmt.Errorf("attach %s: %w", name, err)
+	}
+	links.entries = append(links.entries, l)
+	return nil
+}
+
 func (links *probeLinks) attachNetwork(obj *watchObjects) error {
+	if err := links.attachTaskHook("sched_process_exit", obj.TaskExit); err != nil {
+		return err
+	}
+	// File teardown can perform more socket I/O after sched_process_exit.
+	if err := links.attachTaskHook("sched_process_free", obj.TaskExit); err != nil {
+		return err
+	}
 	for _, p := range []struct {
 		name        string
 		entry, exit *ebpf.Program
@@ -129,17 +145,6 @@ func (links *probeLinks) attachNetwork(obj *watchObjects) error {
 		"skb_consume_udp": obj.UdpIn, "ip_send_skb": obj.UdpOut4, "ip6_send_skb": obj.UdpOut6,
 	} {
 		l, err := link.Kprobe(name, prog, nil)
-		if err != nil {
-			return fmt.Errorf("attach %s: %w", name, err)
-		}
-		links.entries = append(links.entries, l)
-	}
-	return nil
-}
-
-func (links *probeLinks) attachFollow(obj *watchObjects) error {
-	for name, prog := range map[string]*ebpf.Program{"sched_process_fork": obj.FollowFork, "sched_process_exit": obj.FollowExit} {
-		l, err := link.AttachRawTracepoint(link.RawTracepointOptions{Name: name, Program: prog})
 		if err != nil {
 			return fmt.Errorf("attach %s: %w", name, err)
 		}
@@ -279,7 +284,7 @@ func run(ctx context.Context, o options) (runErr error) {
 	base := captureEpoch(time.Now(), time.Duration(uptime.Nano()))
 	follow := len(o.argv) > 0
 	if follow {
-		if err := links.attachFollow(&obj); err != nil {
+		if err := links.attachTaskHook("sched_process_fork", obj.FollowFork); err != nil {
 			return err
 		}
 	}

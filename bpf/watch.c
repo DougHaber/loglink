@@ -95,9 +95,12 @@ int follow_fork(struct bpf_raw_tracepoint_args *args) {
     return 0;
 }
 SEC("raw_tracepoint/sched_process_exit")
-int follow_exit(void *ctx) {
-    __u64 id = bpf_get_current_task();
-    bpf_map_delete_elem(&followed, &id);
+int task_exit(struct bpf_raw_tracepoint_args *args) {
+    // Both sched_process_exit and sched_process_free pass the task as argument 0.
+    __u64 id = args->args[0];
+    // A missed return can leave state behind until the owning task exits.
+    bpf_map_delete_elem(&pending, &id);
+    if (follow_only) bpf_map_delete_elem(&followed, &id);
     return 0;
 }
 static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name) {
@@ -124,8 +127,7 @@ static __always_inline int enter(struct sock *sk, struct msghdr *msg, void *name
             s.avail = count;
         }
     }
-    __u64 id = bpf_get_current_pid_tgid();
-    if (bpf_map_update_elem(&pending, &id, &s, BPF_ANY)) count_loss(0);
+    if (bpf_map_update_elem(&pending, &task, &s, BPF_ANY)) count_loss(0);
     return 0;
 }
 // The stored cursor addresses the caller's kernel-owned iovec array, which
@@ -272,7 +274,7 @@ static __always_inline int emit(struct state *s, int kind, long result) {
     return 0;
 }
 static __always_inline int leave(int kind, long result) {
-    __u64 id = bpf_get_current_pid_tgid();
+    __u64 id = bpf_get_current_task();
     struct state *s = bpf_map_lookup_elem(&pending, &id);
     if (s) { emit(s, kind, result); bpf_map_delete_elem(&pending, &id); }
     return 0;
@@ -284,7 +286,7 @@ struct pt_regs___a { unsigned long regs[31]; } CORE;
     BPF_CORE_READ((struct pt_regs___x *)ctx,x) : BPF_CORE_READ((struct pt_regs___a *)ctx,regs[a]))
 struct sk_buff { unsigned char *head; __u16 network_header, transport_header; } CORE;
 static __always_inline int endpoints(struct sk_buff *skb, int incoming) {
-    __u64 id = bpf_get_current_pid_tgid();
+    __u64 id = bpf_get_current_task();
     struct state *s = bpf_map_lookup_elem(&pending, &id);
     if (!s || !skb) return 0;
     unsigned char *head = BPF_CORE_READ(skb, head);
@@ -319,7 +321,7 @@ SEC("kprobe") int connect4_entry(void *ctx) {
     return enter(sk, 0, (void *)REG(si,1));
 }
 SEC("kretprobe") int connected4(void *ctx) {
-    __u64 id = bpf_get_current_pid_tgid();
+    __u64 id = bpf_get_current_task();
     struct state *s = bpf_map_lookup_elem(&pending, &id);
     if (!s) return 0;
     // Read the map value normally. Only the kernel socket needs relocation.
@@ -336,7 +338,7 @@ SEC("kprobe") int io_entry(void *ctx) { return enter((void *)REG(di,0), (void *)
 enum { recv_oob = 0x01, recv_peek = 0x02, recv_trunc = 0x20, recv_errqueue = 0x2000 };
 SEC("kprobe") int udp_recv_entry(void *ctx) {
     if (REG(cx,3) & (recv_peek | recv_errqueue)) {
-        __u64 id = bpf_get_current_pid_tgid();
+        __u64 id = bpf_get_current_task();
         bpf_map_delete_elem(&pending, &id);
         return 0;
     }
@@ -347,7 +349,7 @@ SEC("kprobe") int tcp_recv_entry(void *ctx) {
     unsigned int flags = REG(cx,3);
     // These reads do not consume bytes from the normal TCP stream.
     if (flags & (recv_peek | recv_oob | recv_errqueue)) {
-        __u64 id = bpf_get_current_pid_tgid();
+        __u64 id = bpf_get_current_task();
         bpf_map_delete_elem(&pending, &id);
         return 0;
     }
