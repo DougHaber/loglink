@@ -72,9 +72,37 @@ go test ./...
 go build .
 ```
 
-A normal build uses the embedded BPF object. The default tests run without root. On a host with the tracing privileges described above, run `LOGLINK_TEST_BPF=1 go test -count=1 ./...` to exercise the live probes as well. After editing `bpf/watch.c`, run `go generate ./...` and commit the generated Go bindings and BPF object together. Regeneration requires Clang, LLVM, GCC, and the Linux and libbpf headers.
+A normal build uses the embedded BPF object. The default tests run without root. After editing `bpf/watch.c`, run `go generate ./...` and commit the generated Go bindings and BPF object together. Regeneration requires Clang, LLVM, GCC, and the Linux and libbpf headers.
 
 Run `make dist` to build Linux amd64 and arm64 tarballs in `dist/`. Each filename includes the version Go embeds in the executable. For a release, build from a clean checkout of the version tag.
+
+### Running the live probe tests
+
+The live tests attach probes to the running kernel and generate traffic on loopback. You can run them on a Linux host with tracing privileges or as root inside a Linux 6.8 VM. In a VM, the probes attach to the guest kernel, so the host user needs no BPF privileges. With Go and Python 3 installed, use a root shell in the guest to check the kernel version and BTF file, then run the suite from the repository root.
+
+```sh
+uname -r
+ls /sys/kernel/btf/vmlinux
+LOGLINK_TEST_BPF=1 go test -v -count=1 ./...
+```
+
+For a guest without Go, build the test executable on the host. This example targets an amd64 guest.
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go test -c -o /tmp/loglink.test .
+```
+
+Copy `loglink.test` and the repository’s `testdata/` directory into the same guest directory. From there, run `LOGLINK_TEST_BPF=1 ./loglink.test -test.v` as root.
+
+For a minimal QEMU setup, you can use the standalone amd64 `vmlinuz-generic` image from Ubuntu’s 24.04 cloud builds. With your chosen kernel saved as `vmlinuz` and your test initramfs packed as `initramfs.cpio.gz`, the following boots the guest on a serial console. The `tcg` accelerator works without KVM. [Ubuntu kernel images](https://cloud-images.ubuntu.com/noble/current/unpacked/) · [QEMU direct Linux boot guide](https://www.qemu.org/docs/master/system/linuxboot.html)
+
+```sh
+qemu-system-x86_64 -accel tcg -cpu max -m 768 -smp 2 \
+  -nodefaults -display none -serial stdio -no-reboot \
+  -kernel vmlinuz -initrd initramfs.cpio.gz -append 'console=ttyS0 rdinit=/init'
+```
+
+The guest’s `/init` script launches the tests. Include Python 3, `/bin/sh`, `sleep`, `setsid`, and root account entries in the initramfs. Have `/init` mount procfs, sysfs, tracefs, devtmpfs, and devpts, make `/tmp` writable, and bring up loopback with `ip link set lo up`. Then change to the directory containing `testdata/`, run the test executable, and print its exit status to the serial console before powering off.
 
 ## Name
 
