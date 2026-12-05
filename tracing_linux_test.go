@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -531,35 +532,53 @@ time.sleep(30)`
 	}
 }
 
+// Both ends of this loopback connection are followed. Give each process a
+// distinct comm so tests can select or identify the socket operation it made.
+const tcpRequestFixture = `import os, socket, sys
+def exchange(send_requests, receive_requests):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        addr = listener.getsockname()
+        pid = os.fork()
+        if pid == 0:
+            listener.close()
+            with open("/proc/self/comm", "w") as f:
+                f.write("fixture-client")
+            with socket.create_connection(addr) as client:
+                send_requests(client)
+            sys.exit(0)
+        with open("/proc/self/comm", "w") as f:
+            f.write("fixture-server")
+        server, _ = listener.accept()
+        with server:
+            receive_requests(server)
+        assert os.waitpid(pid, 0)[1] == 0
+`
+
 func TestTCPReceiveModes(t *testing.T) {
 	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
 		t.Skip("requires live BPF tracing")
 	}
-	// Send from outside the followed process so every HTTP row comes from recv.
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	const request = "GET /normal HTTP/1.1\r\nHost: example.org\r\n\r\n"
-	const stale = "GET /stale HTTP/1.1\r\nHost: example.org\r\n\r\n"
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			defer conn.Close()
-			fmt.Fprint(conn, strings.Repeat("x", len(stale)), request)
-		}
-	}()
-	script := `import socket, sys
-s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
-buf = bytearray(sys.argv[2].encode())
-assert s.recv_into(buf, len(buf), socket.MSG_TRUNC | socket.MSG_WAITALL) == len(buf)
-expected = sys.argv[3].encode()
-for flags in (socket.MSG_PEEK, 0):
-    assert s.recv(len(expected), flags | socket.MSG_WAITALL) == expected`
+	const script = tcpRequestFixture + `
+peek = b"GET /probe HTTP/1.1\r\nHost: example.org\r\n\r\n"
+stale = b"GET /stale HTTP/1.1\r\nHost: example.org\r\n\r\n"
+normal = b"GET /normal HTTP/1.1\r\nHost: example.org\r\n\r\n"
+
+def send(s):
+    s.sendall(peek + normal)
+
+def receive(s):
+    assert s.recv(len(peek), socket.MSG_PEEK | socket.MSG_WAITALL) == peek
+    buf = bytearray(stale)
+    assert len(buf) == len(peek)
+    assert s.recv_into(buf, len(buf), socket.MSG_TRUNC | socket.MSG_WAITALL) == len(peek)
+    assert buf == stale
+    assert s.recv(len(normal), socket.MSG_WAITALL) == normal
+
+exchange(send, receive)`
 	output := filepath.Join(t.TempDir(), "events")
-	o, err := parse([]string{"-H", "-o", "json", "-O", output, "--", "python3", "-c", script,
-		fmt.Sprint(listener.Addr().(*net.TCPAddr).Port), stale, request})
+	o, err := parse([]string{"-H", "--process", "fixture-server", "-o", "json", "-O", output, "--", "python3", "-c", script})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,45 +592,33 @@ for flags in (socket.MSG_PEEK, 0):
 		t.Fatal(err)
 	}
 	var row event
-	if err := json.Unmarshal(data, &row); err != nil || row.Event != "HTTP" || row.Detail != "GET example.org/normal" {
-		t.Fatalf("expected exactly one ordinary receive, got %q (%v)", data, err)
+	if err := json.Unmarshal(data, &row); err != nil || row.Process != "fixture-server" || row.Event != "HTTP" || row.Detail != "GET example.org/normal" {
+		t.Fatalf("expected exactly one ordinary server receive, got %q (%v)", data, err)
 	}
 }
 
-// Echo each request so the followed command exercises both send and receive.
 func TestTCPVectorPayload(t *testing.T) {
 	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
 		t.Skip("requires live BPF tracing")
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			defer conn.Close()
-			io.Copy(conn, conn)
-		}
-	}()
-	const script = `import socket, sys
-s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
-s.settimeout(5)
-for mode in ("flat", "vector"):
-    data = ("GET /%s HTTP/1.1\r\nHost: example.org\r\n\r\n" % mode).encode()
-    if mode == "flat":
-        s.sendall(data)
-        assert s.recv(len(data), socket.MSG_WAITALL) == data
-    else:
-        parts = [data[:2], b"", data[2:7], data[7:]]
-        assert s.sendmsg(parts) == len(data)
-        buffers = [bytearray(len(part)) for part in parts]
-        assert s.recvmsg_into(buffers, 0, socket.MSG_WAITALL)[0] == len(data)
-        assert b"".join(buffers) == data`
+	const script = tcpRequestFixture + `
+flat = b"GET /flat HTTP/1.1\r\nHost: example.org\r\n\r\n"
+vector = b"GET /vector HTTP/1.1\r\nHost: example.org\r\n\r\n"
+parts = [vector[:2], b"", vector[2:7], vector[7:]]
+
+def send(s):
+    s.sendall(flat)
+    assert s.sendmsg(parts) == len(vector)
+
+def receive(s):
+    assert s.recv(len(flat), socket.MSG_WAITALL) == flat
+    buffers = [bytearray(len(part)) for part in parts]
+    assert s.recvmsg_into(buffers, 0, socket.MSG_WAITALL)[0] == len(vector)
+    assert b"".join(buffers) == vector
+
+exchange(send, receive)`
 	path := filepath.Join(t.TempDir(), "events")
-	o, err := parse([]string{"-H", "-o", "json", "-O", path, "--", "python3", "-c",
-		script, fmt.Sprint(listener.Addr().(*net.TCPAddr).Port)})
+	o, err := parse([]string{"-H", "-o", "json", "-O", path, "--", "python3", "-c", script})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,15 +633,23 @@ for mode in ("flat", "vector"):
 	}
 	defer file.Close()
 	decoder := json.NewDecoder(file)
-	for _, mode := range []string{"flat", "flat", "vector", "vector"} {
+	byProcess := make(map[string][]string)
+	for {
 		var row event
-		if err := decoder.Decode(&row); err != nil || row.Event != "HTTP" || row.Detail != "GET example.org/"+mode {
-			t.Fatalf("expected %s request, got %+v (%v)", mode, row, err)
+		err := decoder.Decode(&row)
+		if err == io.EOF {
+			break
 		}
+		if err != nil || row.Event != "HTTP" || (row.Process != "fixture-client" && row.Process != "fixture-server") {
+			t.Fatalf("unexpected capture row %+v (%v)", row, err)
+		}
+		byProcess[row.Process] = append(byProcess[row.Process], row.Detail)
 	}
-	var extra event
-	if err := decoder.Decode(&extra); err != io.EOF {
-		t.Fatalf("unexpected trailing row %+v (%v)", extra, err)
+	want := []string{"GET example.org/flat", "GET example.org/vector"}
+	for _, process := range []string{"fixture-client", "fixture-server"} {
+		if got := byProcess[process]; !slices.Equal(got, want) {
+			t.Errorf("%s captured %q, want %q", process, got, want)
+		}
 	}
 }
 
