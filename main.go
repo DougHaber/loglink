@@ -40,6 +40,14 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), signals...)
 	defer cancel()
 	if err := run(ctx, o); err != nil {
-		os.Exit(commandExit(err, os.Stderr))
+		os.Exit(captureExit(o, err))
 	}
+}
+
+func captureExit(o options, err error) int {
+	// A shell pipeline expects quiet SIGPIPE status when its reader exits.
+	if len(o.argv) == 0 && o.outputFile == "" && errors.Is(err, syscall.EPIPE) {
+		return 128 + int(syscall.SIGPIPE)
+	}
+	return commandExit(err, os.Stderr)
 }

@@ -313,6 +313,20 @@ func run(ctx context.Context, o options) (runErr error) {
 			}
 		}
 	}
+	if file, ok := destination.(*os.File); ok {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeNamedPipe != 0 {
+			pipe, err := newPipeOutput(ctx, file)
+			if err != nil {
+				return err
+			}
+			defer pipe.close()
+			destination = pipe
+		}
+	}
 	display := newOutput(o, destination)
 	engine := newEngine(o, display.write)
 	var done <-chan error
