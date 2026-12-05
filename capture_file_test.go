@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -12,7 +14,7 @@ import (
 func TestOpenCaptureFile(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "capture")
-	f, err := openCaptureFile(target, false)
+	f, err := openCaptureFile(t.Context(), target, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +42,7 @@ func TestOpenCaptureFile(t *testing.T) {
 		if dest == dir {
 			path = filepath.Join(path, "capture")
 		}
-		if file, err := openCaptureFile(path, false); !errors.Is(err, unix.ELOOP) {
+		if file, err := openCaptureFile(t.Context(), path, false); !errors.Is(err, unix.ELOOP) {
 			if file != nil {
 				file.Close()
 			}
@@ -50,7 +52,7 @@ func TestOpenCaptureFile(t *testing.T) {
 	if data, err := os.ReadFile(target); err != nil || string(data) != "previous capture" {
 		t.Fatalf("after symlink opens: data %q, error %v", data, err)
 	}
-	f, err = openCaptureFile(target, false)
+	f, err = openCaptureFile(t.Context(), target, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +85,7 @@ func TestFollowedCaptureFile(t *testing.T) {
 			if err := os.WriteFile(target, []byte(previous), 0600); err != nil {
 				t.Fatal(err)
 			}
-			file, err := openCaptureFile(target, true)
+			file, err := openCaptureFile(t.Context(), target, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,6 +106,62 @@ func TestFollowedCaptureFile(t *testing.T) {
 			}
 			if data, err := os.ReadFile(target); err != nil || string(data) != tt.want {
 				t.Fatalf("data %q, error %v, want %q", data, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenCaptureFIFO(t *testing.T) {
+	for _, action := range []string{"cancel", "connect reader"} {
+		t.Run(action, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "capture")
+			if err := unix.Mkfifo(path, 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				f, err := openCaptureFile(ctx, path, false)
+				if err == nil {
+					_, err = f.WriteString("row")
+					f.Close()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("open finished before a reader connected: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			if action == "cancel" {
+				cancel()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("open returned %v", err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("open stayed blocked after cancellation")
+				}
+				return
+			}
+			reader, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("writer stayed blocked after reader connected")
+			}
+			var data [3]byte
+			if n, err := reader.Read(data[:]); err != nil || string(data[:n]) != "row" {
+				t.Fatalf("read %q, %v", data[:n], err)
 			}
 		})
 	}

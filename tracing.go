@@ -200,8 +200,8 @@ func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error
 
 // Resolve every component in the kernel so a symlink swap cannot redirect
 // a privileged overwrite between path validation and opening the file.
-func openCaptureFile(path string, follow bool) (*os.File, error) {
-	flags := uint64(unix.O_WRONLY | unix.O_CREAT | unix.O_CLOEXEC)
+func openCaptureFile(ctx context.Context, path string, follow bool) (*os.File, error) {
+	flags := uint64(unix.O_WRONLY | unix.O_CREAT | unix.O_CLOEXEC | unix.O_NONBLOCK)
 	if !follow {
 		flags |= unix.O_TRUNC
 	}
@@ -210,10 +210,51 @@ func openCaptureFile(path string, follow bool) (*os.File, error) {
 		Mode:    0600,
 		Resolve: unix.RESOLVE_NO_SYMLINKS,
 	})
+	if errors.Is(err, unix.ENXIO) {
+		fd, err = waitForFIFOReader(ctx, path)
+	}
+	if err == nil {
+		if err = unix.SetNonblock(fd, false); err != nil {
+			unix.Close(fd)
+		}
+	}
 	if err != nil {
 		return nil, &os.PathError{Op: "open capture", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+// Pin the FIFO while waiting so retries cannot redirect output to a replacement.
+func waitForFIFOReader(ctx context.Context, path string) (int, error) {
+	target, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
+		Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(target)
+	var stat unix.Stat_t
+	if err := unix.Fstat(target, &stat); err != nil {
+		return -1, err
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return -1, unix.ENXIO
+	}
+	pinned := fmt.Sprintf("/proc/self/fd/%d", target)
+	for {
+		if err := ctx.Err(); err != nil {
+			return -1, err
+		}
+		fd, err := unix.Open(pinned, unix.O_WRONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if !errors.Is(err, unix.ENXIO) {
+			return fd, err
+		}
+		select {
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // A followed command can fail before producing a capture, including when the
@@ -291,7 +332,7 @@ func run(ctx context.Context, o options) (runErr error) {
 	}
 	var destination io.Writer = os.Stdout
 	if o.outputFile != "" {
-		file, err := openCaptureFile(o.outputFile, follow)
+		file, err := openCaptureFile(ctx, o.outputFile, follow)
 		if err != nil {
 			return err
 		}
