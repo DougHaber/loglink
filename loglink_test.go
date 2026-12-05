@@ -269,14 +269,14 @@ func TestOutputFlagsAndCommandColumn(t *testing.T) {
 func TestCapturedCommandAfterExit(t *testing.T) {
 	w := watchEvent{Pid: 0}
 	w.ArgvSize = uint32(copy(w.Argv[:], "curl\x00example.org\x00"))
-	if got := capturedCommand(&w); got != "curl\x00example.org" {
+	if got := capturedCommand(&w, false); got != "curl\x00example.org" {
 		t.Fatal(got)
 	}
 	for i := range w.Argv {
 		w.Argv[i] = 'x'
 	}
 	w.ArgvSize = uint32(len(w.Argv) + 1)
-	if got := capturedCommand(&w); got != strings.Repeat("x", len(w.Argv))+"…" {
+	if got := capturedCommand(&w, false); got != strings.Repeat("x", len(w.Argv))+"…" {
 		t.Fatal(got)
 	}
 }

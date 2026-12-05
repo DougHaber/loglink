@@ -154,9 +154,10 @@ func (links *probeLinks) attachNetwork(obj *watchObjects) error {
 }
 
 type recordDecoder struct {
-	base    time.Time
-	cmdline bool
-	names   map[uint32]string
+	base     time.Time
+	cmdline  bool
+	hostProc bool
+	names    map[uint32]string
 }
 
 func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error) {
@@ -192,7 +193,7 @@ func (d *recordDecoder) decode(sample []byte, w *watchEvent) (event, bool, error
 	e := event{Time: d.base.Add(time.Duration(w.Time)), PID: w.Pid, UID: w.Uid, User: name, Process: string(comm),
 		Source: address(w.Local, w.Family), Destination: address(w.Peer, w.Family), SourcePort: w.LocalPort, DestinationPort: w.PeerPort}
 	if d.cmdline {
-		e.setCommand(capturedCommand(w))
+		e.setCommand(capturedCommand(w, d.hostProc))
 	}
 	return e, true, nil
 }
@@ -335,7 +336,7 @@ func run(ctx context.Context, o options) (runErr error) {
 			return err
 		}
 	}
-	decoder := recordDecoder{base: base, cmdline: o.cmdline, names: make(map[uint32]string)}
+	decoder := recordDecoder{base: base, hostProc: o.cmdline && hostProcfs(), cmdline: o.cmdline, names: make(map[uint32]string)}
 	consume := func(record ringbuf.Record) error {
 		var w watchEvent
 		e, ok, err := decoder.decode(record.RawSample, &w)

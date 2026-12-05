@@ -94,9 +94,9 @@ func parse(args []string) (options, error) {
 	var jsonMode bool
 	f.BoolVarP(&jsonMode, "json", "j", false, "emit all available event fields as JSON (same as -o json)")
 	var owner string
-	f.Uint32VarP(&o.pid, "pid", "p", 0, "show only network activity from the process with this `PID`")
+	f.Uint32VarP(&o.pid, "pid", "p", 0, "show only network activity from the process with this host `PID`")
 	f.StringVarP(&o.process, "process", "P", "", "show only network activity from processes with this exact kernel `name`")
-	f.StringVarP(&owner, "user", "U", "", "show this username or numeric UID")
+	f.StringVarP(&owner, "user", "U", "", "filter host UIDs by number or by name in the collector’s account database")
 	for category, flag := range categoryFlags {
 		f.BoolFuncP(flag.name, flag.short, "show "+flag.name+" events", func(value string) error {
 			enabled, err := strconv.ParseBool(value)

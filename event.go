@@ -33,12 +33,14 @@ func (e *event) setCommand(raw string) {
 	e.Command = strings.ReplaceAll(raw, "\x00", " ")
 }
 
-func capturedCommand(w *watchEvent) string {
+func capturedCommand(w *watchEvent, hostProc bool) string {
 	n := min(int(w.ArgvSize), len(w.Argv))
 	text := strings.TrimRight(string(w.Argv[:n]), "\x00")
 	if n == 0 || int(w.ArgvSize) > n {
-		if longer := command(w.Pid, w.ProcessStart); longer != "" {
-			return longer
+		if hostProc {
+			if longer := command(w.Pid, w.ProcessStart); longer != "" {
+				return longer
+			}
 		}
 		if text != "" {
 			return text + "…"
@@ -46,6 +48,14 @@ func capturedCommand(w *watchEvent) string {
 	}
 	return text
 }
+
+// The kernel reserves this nsfs inode for the initial PID namespace
+// (PROC_PID_INIT_INO). PID 1 identifies the namespace of this procfs mount.
+func hostProcfs() bool {
+	ns, err := os.Readlink("/proc/1/ns/pid")
+	return err == nil && ns == "pid:[4026531836]"
+}
+
 func command(pid uint32, start uint64) string {
 	dir, err := os.OpenRoot(fmt.Sprintf("/proc/%d", pid))
 	if err != nil {
