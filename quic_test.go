@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,12 @@ func TestQUICClientInitial(t *testing.T) {
 		copy(w.Data[:], packet)
 		p.consume(w, e)
 		p.consume(w, e)
+		if fips140.Enforced() {
+			if len(p.initials) != 0 || len(got) != 0 {
+				t.Fatal("unexpected QUIC decoding in strict FIPS mode")
+			}
+			continue
+		}
 		if len(got) != 1 || got[0].Event != "QUIC" || got[0].Detail != version+" sni=example.com alpn=alpn" {
 			t.Fatal(got)
 		}
@@ -77,8 +85,21 @@ func TestConnectionQUICAndReply(t *testing.T) {
 	w.Captured = 0
 	p.consume(w, e)
 	p.flushConnections(time.Time{})
-	if len(got) != 1 || got[0].Event != "UDP" || got[0].Host != "example.com" || got[0].App != "QUIC" {
+	wantHost, wantApp := "example.com", "QUIC"
+	if fips140.Enforced() {
+		wantHost, wantApp = "", ""
+	}
+	if len(got) != 1 || got[0].Event != "UDP" || got[0].Host != wantHost || got[0].App != wantApp {
 		t.Fatal(got)
+	}
+}
+
+// Go selects the crypto policy at process startup.
+func TestQUICStrictFIPS(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestConnectionQUICAndReply$")
+	cmd.Env = append(os.Environ(), "GODEBUG="+os.Getenv("GODEBUG")+",fips140=only")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("strict FIPS capture: %v\n%s", err, output)
 	}
 }
 

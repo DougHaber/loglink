@@ -108,7 +108,10 @@ func openInitial(packet []byte, offset int, key initialKey, expected uint64) ([]
 	iv := expandInitial(secret, label+" iv", 12)
 	binary.BigEndian.PutUint64(iv[4:], binary.BigEndian.Uint64(iv[4:])^pn)
 	block, _ := aes.NewCipher(expandInitial(secret, label+" key", 16))
-	aead, _ := cipher.NewGCM(block)
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, 0, false
+	}
 	data, err := aead.Open(nil, iv, packet[len(header):], header)
 	return data, pn, err == nil
 }

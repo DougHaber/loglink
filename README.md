@@ -59,6 +59,8 @@ By default, loglink prints a row for each TCP connect attempt or accept. For UDP
 
 In the connections view, loglink can add a TLS, HTTP, or QUIC hostname observed within 200 ms of the connection event. A leading `≈` marks a hostname inferred from a recent DNS answer. The IP endpoints appear even when no hostname is available. In table output, use `--app` to see the observed protocol or `--cmdline` to see process arguments when available.
 
+With Go’s strict FIPS mode enabled (`GODEBUG=fips140=only`), loglink reports UDP conversations without QUIC Initial decryption or QUIC-derived hostnames.
+
 Use `--view events` to show all supported event categories. The default DNS summary pairs queries with replies, and the UDP idle interval still applies. You can narrow either view to TCP (`-t`), UDP (`-u`), DNS (`-d`), TLS (`-T`), HTTP (`-H`), or QUIC (`-q`). The first selector replaces the default selection. Stack switches to combine categories. Selectors accept positive forms such as `-t` and `--tcp=true`. An explicit false selector is an error. A decoded DNS message counts as DNS over either TCP or UDP. For example, `-tdI` shows TCP and DNS activity with public remote endpoints. Run `./loglink --help` for all options.
 
 The output path must be free of symbolic links, including its parent directories. Use a directory you trust when running with elevated privileges. New capture files are private to their owner. Overwriting an existing file preserves its permissions. When following a command, the first output row replaces the previous contents of a regular file. A successful run with no rows empties the file. A failed run with no rows preserves its previous contents.
