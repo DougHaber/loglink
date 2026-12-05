@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/cilium/ebpf"
+	"golang.org/x/sys/unix"
 )
 
 func resolveUID(value string) (uint32, error) {
@@ -31,7 +32,7 @@ func (o options) matches(e event) bool {
 	return (o.pid == 0 || e.PID == o.pid) && (o.process == "" || o.process == e.Process) && (!o.filterUID || e.UID == o.uid)
 }
 
-// Drop sudo's credentials before starting even the launch gate.
+// Resolve the invoking user's credentials before executing the workload.
 func invocationIdentity() (*syscall.Credential, *user.User, error) {
 	if os.Geteuid() != 0 {
 		return nil, nil, nil
@@ -68,20 +69,57 @@ func invocationIdentity() (*syscall.Credential, *user.User, error) {
 	return credential, u, nil
 }
 
-func launchCommand(ctx context.Context, argv []string, register func(uint32) error) (<-chan error, error) {
-	cred, u, err := invocationIdentity()
+// A dedicated subreaper keeps the workload's orphaned processes separate from
+// any subprocesses created by the collector or its account lookup libraries.
+func launchFollowed(ctx context.Context, argv []string, obj *watchObjects) (<-chan error, error) {
+	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
+	defer r.Close()
+	mode := "standalone"
+	files := []*os.File{r}
+	if obj != nil {
+		mode = "trace"
+		for _, m := range []*ebpf.Map{obj.Launcher, obj.Followed} {
+			fd, err := unix.FcntlInt(uintptr(m.FD()), unix.F_DUPFD_CLOEXEC, 0)
+			if err != nil {
+				w.Close()
+				return nil, err
+			}
+			f := os.NewFile(uintptr(fd), "command tracking")
+			defer f.Close()
+			files = append(files, f)
+		}
+	}
+	cmd := exec.CommandContext(ctx, "/proc/self/exe", append([]string{mode}, argv...)...)
+	cmd.Args[0] = supervisorArg0
+	cmd.Cancel = w.Close
+	cmd.ExtraFiles = files
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		w.Close()
+		return nil, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		w.Close()
+		done <- err
+		close(done)
+	}()
+	return done, nil
+}
+
+func startCommand(argv []string, cred *syscall.Credential, u *user.User, register func() error) (*exec.Cmd, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
 	defer w.Close()
-	// Pass argv literally. The fixed script waits until the parent registers its PID.
 	args := append([]string{"-c", `IFS= read -r ready <&3 || exit 125; exec 3<&-; exec "$@"`, "loglink"}, argv...)
-	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
+	cmd := exec.Command("/bin/sh", args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	cmd.ExtraFiles = []*os.File{r}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stderr, os.Stderr
@@ -91,7 +129,10 @@ func launchCommand(ctx context.Context, argv []string, register func(uint32) err
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	if err = register(uint32(cmd.Process.Pid)); err == nil {
+	if register != nil {
+		err = register()
+	}
+	if err == nil {
 		_, err = w.WriteString("ready\n")
 	}
 	if err != nil {
@@ -99,14 +140,29 @@ func launchCommand(ctx context.Context, argv []string, register func(uint32) err
 		_ = cmd.Wait()
 		return nil, err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait(); close(done) }()
-	return done, nil
+	return cmd, nil
 }
 
 // Identify the launching thread in its own PID namespace. The fork hook seeds
 // the child using its kernel task pointer even if the namespace uses different PIDs.
-func launchFollowed(ctx context.Context, argv []string, obj *watchObjects) (<-chan error, error) {
+func startWorkload(ctx context.Context, argv []string, trace bool) (*exec.Cmd, error) {
+	cred, u, err := invocationIdentity()
+	if err != nil {
+		return nil, err
+	}
+	if !trace {
+		return startCommand(argv, cred, u, ctx.Err)
+	}
+	launcher, err := ebpf.NewMapFromFD(4)
+	if err != nil {
+		return nil, err
+	}
+	defer launcher.Close()
+	followed, err := ebpf.NewMapFromFD(5)
+	if err != nil {
+		return nil, err
+	}
+	defer followed.Close()
 	var stat syscall.Stat_t
 	if err := syscall.Stat("/proc/self/ns/pid", &stat); err != nil {
 		return nil, err
@@ -118,19 +174,22 @@ func launchFollowed(ctx context.Context, argv []string, obj *watchObjects) (<-ch
 		TID, Pad uint32
 	}
 	id := launcherID{Dev: uint64(stat.Dev), Ino: stat.Ino, TID: uint32(syscall.Gettid())}
-	if err := obj.Launcher.Put(uint32(0), id); err != nil {
+	if err := launcher.Put(uint32(0), id); err != nil {
 		return nil, err
 	}
-	defer obj.Launcher.Put(uint32(0), launcherID{})
-	return launchCommand(ctx, argv, func(uint32) error {
-		empty, err := taskMapEmpty(obj.Followed)
+	defer launcher.Put(uint32(0), launcherID{})
+	return startCommand(argv, cred, u, func() error {
+		empty, err := taskMapEmpty(followed)
 		if err != nil {
 			return err
 		}
 		if empty {
 			return errors.New("fork hook did not register the command")
 		}
-		return obj.Launcher.Put(uint32(0), launcherID{})
+		if err := launcher.Put(uint32(0), launcherID{}); err != nil {
+			return err
+		}
+		return ctx.Err()
 	})
 }
 

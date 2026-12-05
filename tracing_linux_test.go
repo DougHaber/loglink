@@ -389,7 +389,7 @@ func TestFollowOutputFailureReapsChild(t *testing.T) {
 	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
 		t.Skip("requires live BPF tracing")
 	}
-	pidFile := filepath.Join(t.TempDir(), "pid")
+	pidFile := filepath.Join(workloadTempDir(t), "pid")
 	script := `import os, socket, sys, time
 with open(sys.argv[1], "w") as f:
     f.write(str(os.getpid()))
@@ -415,6 +415,47 @@ time.sleep(30)`
 	}
 	if err := unix.Kill(pid, 0); !errors.Is(err, unix.ESRCH) {
 		t.Fatalf("child %d still exists after collector failure: %v", pid, err)
+	}
+}
+
+func TestFollowBrokenPipe(t *testing.T) {
+	if os.Getenv("LOGLINK_TEST_BPF") != "1" {
+		t.Skip("requires live BPF tracing")
+	}
+	pidFile := filepath.Join(workloadTempDir(t), "worker")
+	const script = `import os, socket, sys, time
+if os.fork():
+    sys.exit(0)
+os.setsid()
+with open(sys.argv[1], "w") as f:
+    f.write(str(os.getpid()))
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', 9999))
+time.sleep(30)`
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/proc/self/exe", "-u", "--view", "events", "--", "python3", "-c", script, pidFile)
+	cmd.Env = append(os.Environ(), "LOGLINK_TEST_MAIN=1")
+	cmd.Stdout, cmd.Stderr = w, os.Stderr
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() <= 0 || ctx.Err() != nil {
+		t.Fatalf("expected an orderly failure for a closed output pipe, got %v", err)
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Kill(pid, 0); !errors.Is(err, unix.ESRCH) {
+		t.Fatalf("worker %d survived broken pipe: %v", pid, err)
 	}
 }
 

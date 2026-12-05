@@ -319,8 +319,8 @@ func run(ctx context.Context, o options) (runErr error) {
 
 	if follow {
 		childCtx, cancel := context.WithCancel(ctx)
-		// On every exit, stop and reap a still-running direct child before
-		// returning to main. Preserve the error that stopped the collector.
+		// Closing the launch pipe tells the supervisor to terminate and reap the
+		// workload. Preserve any error that stopped the collector.
 		defer func() {
 			cancel()
 			if done != nil {

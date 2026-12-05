@@ -47,7 +47,7 @@ sudo ./loglink -o json -O log.json
 sudo ./loglink --internet-only --output-mode json | jq -c .
 ```
 
-When you launch a command with `--`, tracing starts before the command runs. Under `sudo`, the command runs as the invoking user. Its output goes to stderr so you can pipe loglink’s rows to another program. loglink waits for the command and its descendants, then returns the command’s exit status.
+When you launch a command with `--`, tracing starts before the command runs. Under `sudo`, the command runs as the invoking user. Its output goes to stderr so you can pipe loglink’s rows to another program. loglink waits for the command and its descendants, then returns the command’s exit status. If tracing is interrupted or capture output fails, loglink terminates the launched command and its remaining descendants, including workers that started a new session. If a worker changes credentials and the collector lacks permission to signal it, loglink reports the cleanup failure on stderr.
 
 The Linux release archives use `/etc/passwd` and `/etc/group` for account lookups. If your account comes only from a directory service such as LDAP, the USER column shows your numeric UID. Use `--user UID` to show that account’s events. For a directory-only account, `sudo ./loglink -- command` fails before the command starts. Even for a local account, the child can lack supplementary groups supplied by a directory service. On a host that resolves these users or groups through NSS, check out the source for your release tag and run `CGO_ENABLED=1 go build .` from the repository root with a C compiler installed. That build uses the system’s account lookups.
 
