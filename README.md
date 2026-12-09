@@ -26,7 +26,7 @@ TIME                 PROTO  PID   UID   USER   PROCESS  SOURCE             DESTI
 
 Live tracing targets amd64 and arm64 Linux kernels with ring buffers, kprobes, and the socket hooks used in Linux 6.8. The running kernel must expose its type information (BTF), usually at `/sys/kernel/btf/vmlinux`. Run with `sudo`, or grant the collector BPF and performance-monitoring privileges and access to perf events.
 
-The kernel can miss return probes when many socket operations block concurrently. Loglink reports increases in these system-wide probe counters on stderr, including when following a command. If a counter is unavailable, loglink warns and continues tracing.
+The kernel can miss return probes when many socket operations block concurrently. Loglink reports increases in these system-wide probe counters on stderr, including when following a command. On kernels that do not expose these counters, loglink silently skips the counter checks and continues tracing.
 
 ## Examples
 

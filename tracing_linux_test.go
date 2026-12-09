@@ -688,7 +688,7 @@ func TestReturnMissReporting(t *testing.T) {
 	var count uint64 = 3
 	links := probeLinks{misses: []returnMissCounter{
 		{name: "udp_recvmsg", read: func() (uint64, error) { return count, nil }},
-		{name: "recv", read: func() (uint64, error) { return 0, errors.New("unsupported") }},
+		{name: "recv", read: func() (uint64, error) { return 0, errors.New("read failed") }},
 	}}
 	var out bytes.Buffer
 	if links.reportMisses(&out) || !strings.Contains(out.String(), "missed 3 udp_recvmsg") || !strings.Contains(out.String(), "cannot monitor missed recv") {
@@ -702,5 +702,29 @@ func TestReturnMissReporting(t *testing.T) {
 	links.misses[0].name = "tcp_recvmsg"
 	if !links.reportMisses(&out) || !strings.Contains(out.String(), "missed 1 tcp_recvmsg") {
 		t.Fatal(out.String())
+	}
+}
+
+type probeWithoutCounters struct {
+	link.Link
+}
+
+func (probeWithoutCounters) Info() (*link.Info, error) {
+	return &link.Info{}, nil
+}
+
+func TestUnsupportedReturnMissCounters(t *testing.T) {
+	links := probeLinks{misses: []returnMissCounter{
+		{name: "tcp_sendmsg", read: func() (uint64, error) { return readReturnMisses(probeWithoutCounters{}) }},
+		{name: "tcp_recvmsg", read: func() (uint64, error) { return 0, fmt.Errorf("link info: %w", link.ErrNotSupported) }},
+	}}
+	var out bytes.Buffer
+	if links.reportMisses(&out) || out.Len() != 0 {
+		t.Fatalf("unsupported counters reported a gap or diagnostic: %q", out.String())
+	}
+	for _, counter := range links.misses {
+		if counter.read != nil {
+			t.Errorf("still polling unsupported counter for %s", counter.name)
+		}
 	}
 }

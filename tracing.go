@@ -58,7 +58,7 @@ func readReturnMisses(l link.Link) (uint64, error) {
 	}
 	perf := info.PerfEvent()
 	if perf == nil || perf.Kprobe() == nil {
-		return 0, errors.New("kernel did not expose kprobe counters")
+		return 0, link.ErrNotSupported
 	}
 	return perf.Kprobe().Missed, nil
 }
@@ -72,7 +72,9 @@ func (links *probeLinks) reportMisses(w io.Writer) bool {
 		}
 		count, err := counter.read()
 		if err != nil {
-			fmt.Fprintf(w, "cannot monitor missed %s return probes: %v\n", counter.name, err)
+			if !errors.Is(err, link.ErrNotSupported) {
+				fmt.Fprintf(w, "cannot monitor missed %s return probes: %v\n", counter.name, err)
+			}
 			counter.read = nil
 			continue
 		}
