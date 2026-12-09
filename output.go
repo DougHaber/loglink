@@ -194,19 +194,37 @@ func (out *output) paint(s string) string {
 	return s
 }
 
-func (out *output) endpoint(ip netip.Addr, port uint16) string {
-	if !out.color {
+// A zero width requests the full endpoint.
+func (out *output) endpoint(ip netip.Addr, port uint16, width int) string {
+	if !ip.IsValid() && !out.color {
 		return netip.AddrPortFrom(ip, port).String()
 	}
-	addr := shade(ip.String())
-	scope := ip.Unmap()
-	if !out.o.noDimPrivate && (scope.IsPrivate() || scope.IsLoopback() || scope.IsLinkLocalUnicast()) {
-		addr = paletteShade(ip.String(), privatePalette)
+	addr := ip.String()
+	portText := strconv.Itoa(int(port))
+	if out.color {
+		palette := regularPalette
+		scope := ip.Unmap()
+		if !out.o.noDimPrivate && (scope.IsPrivate() || scope.IsLoopback() || scope.IsLinkLocalUnicast()) {
+			palette = privatePalette
+		}
+		addr = paletteShade(addr, palette)
+		portText = out.ephemeral.shade(port)
+	}
+	if width > 0 {
+		available := width - 1 - ansi.StringWidth(portText)
+		if ip.Is6() {
+			available -= 2 // brackets
+		}
+		if n := ansi.StringWidth(addr); n > available {
+			// Both endpoint column minima allow brackets, an ellipsis and :65535.
+			keep := available - 1
+			addr = ansi.Cut(addr, 0, (keep+1)/2) + "…" + ansi.Cut(addr, n-keep/2, n)
+		}
 	}
 	if ip.Is6() {
 		addr = "[" + addr + "]"
 	}
-	return addr + ":" + out.ephemeral.shade(port)
+	return addr + ":" + portText
 }
 
 func (out *output) writeHuman(e event, pid, uid string) {
@@ -220,8 +238,7 @@ func (out *output) writeHuman(e event, pid, uid string) {
 	user, proc := clean(e.User), clean(e.Process)
 	plain := [8]string{stamp, e.Event, pid, uid, user, proc,
 		netip.AddrPortFrom(e.Source, e.SourcePort).String(), netip.AddrPortFrom(e.Destination, e.DestinationPort).String()}
-	cells := [8]string{stamp, e.Event, out.paint(pid), out.paint(uid), out.paint(user), out.paint(proc),
-		out.endpoint(e.Source, e.SourcePort), out.endpoint(e.Destination, e.DestinationPort)}
+	cells := [8]string{stamp, e.Event, out.paint(pid), out.paint(uid), out.paint(user), out.paint(proc)}
 	if out.color {
 		cells[0] = "\x1b[38;5;242m" + stamp + "\x1b[0m"
 		cells[1] = eventShade(e.Event)
@@ -254,7 +271,8 @@ func (out *output) writeHuman(e event, pid, uid string) {
 			fmt.Fprintf(&extra, "  Command  %s\n", command)
 		}
 		_, out.err = fmt.Fprintf(out.w, "%s  %s\n  Process  %s (%s)\n  User     %s (%s)\n  From     %s\n  To       %s\n%s  Detail   %s\n\n",
-			cells[0], cells[1], cells[5], cells[2], cells[4], cells[3], cells[6], cells[7], extra.String(), detail)
+			cells[0], cells[1], cells[5], cells[2], cells[4], cells[3],
+			out.endpoint(e.Source, e.SourcePort, 0), out.endpoint(e.Destination, e.DestinationPort, 0), extra.String(), detail)
 		return
 	}
 	out.writeTable(e, plain, cells, detail, coloredApp)
@@ -291,6 +309,9 @@ func (out *output) writeTable(e event, plain, cells [8]string, detail, coloredAp
 		lastHeader = "HOST / DETAIL"
 	}
 
+	sizes, screen := out.tableWidths(plain, headers[1] == "PROTO", max(len(lastHeader), ansi.StringWidth(detail)))
+	cells[6] = out.endpoint(e.Source, e.SourcePort, sizes[6])
+	cells[7] = out.endpoint(e.Destination, e.DestinationPort, sizes[7])
 	labels, values := headers[:], cells[:]
 	if out.showAppColumn() {
 		labels = append(labels, "APP")
@@ -298,7 +319,6 @@ func (out *output) writeTable(e event, plain, cells [8]string, detail, coloredAp
 	}
 	labels = append(labels, lastHeader)
 	values = append(values, detail)
-	sizes, screen := out.tableWidths(plain, headers[1] == "PROTO", max(len(lastHeader), ansi.StringWidth(detail)))
 	render := func(row []string) string { return tableLine(row, sizes, screen, out.color) }
 	if !out.header {
 		_, out.err = fmt.Fprintln(out.w, render(labels))
@@ -323,7 +343,8 @@ func (out *output) tableWidths(plain [8]string, proto bool, detailWidth int) ([]
 	}
 	widths := out.widths
 	if screen > 0 {
-		widths = [8]int{19, 10, 7, 7, 12, 16, 24, 24}
+		// A full IPv6 endpoint needs 39 address cells plus brackets and ":65535".
+		widths = [8]int{19, 10, 7, 7, 12, 16, 47, 47}
 		if proto {
 			widths[1] = 5
 		}
@@ -352,7 +373,8 @@ func (out *output) tableWidths(plain [8]string, proto bool, detailWidth int) ([]
 				available -= size
 			}
 			if available > 0 {
-				sizes[5] += (available * 2) / 3
+				// Share the remaining space between COMMAND and HOST / DETAIL.
+				sizes[5] += available / 2
 			}
 		}
 		fitColumns(sizes, minimum, screen)
